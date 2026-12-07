@@ -1,0 +1,108 @@
+# 根目录 CI：覆盖 boss-zhipin-scraper（185 项单测）与 resume_studio（27 项单测）
+# 全部测试均为本地 mock，无需 Chrome、Word COM 或真实联网
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scraper-and-viewer:
+    name: scraper-viewer (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: boss-zhipin-scraper
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --locked
+
+      - name: Python syntax check (py_compile)
+        run: >
+          uv run python -m py_compile
+          scripts/boss_cdp_raw.py
+          scripts/job_summary.py
+          scripts/job_viewer.py
+          scripts/viewer/__init__.py
+          scripts/viewer/constants.py
+          scripts/viewer/outputs.py
+          scripts/viewer/annotations.py
+          scripts/viewer/signals.py
+          scripts/viewer/domains.py
+          scripts/viewer/dataset.py
+          scripts/viewer/server.py
+          ../filter_jobs.py
+
+      - name: Frontend ES module syntax check (node --check)
+        run: |
+          uv run python -c '
+          import json, pathlib, shutil, subprocess, tempfile
+          node = shutil.which("node")
+          assert node, "node not found on runner"
+          with tempfile.TemporaryDirectory() as tmp:
+              tp = pathlib.Path(tmp)
+              (tp / "package.json").write_text(json.dumps({"type": "module"}), encoding="utf-8")
+              for p in sorted(pathlib.Path("scripts/viewer/web/js").glob("*.js")):
+                  dst = tp / p.name
+                  dst.write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+                  subprocess.run([node, "--check", str(dst)], check=True)
+          print("ES module syntax OK")
+          '
+
+      - name: Run scraper and viewer unit tests
+        run: uv run python -m unittest tests.test_chrome_setup tests.test_job_summary tests.test_job_viewer -v
+
+  resume-studio:
+    name: resume-studio (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: resume_studio
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --locked
+
+      - name: Python syntax check (py_compile)
+        run: >
+          uv run python -m py_compile
+          scripts/extract_materials.py
+          scripts/fetch_job.py
+          scripts/audit_resume.py
+          scripts/assemble_resume.py
+
+      - name: Run resume_studio unit tests
+        run: uv run python -m unittest discover -s tests -v
