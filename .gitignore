@@ -1,0 +1,60 @@
+# ============================================================
+# Personal / Private Data & Local Workspace Files (NEVER UPLOAD)
+# ============================================================
+resume_studio/01_raw_materials/
+resume_studio/02_career_base/
+resume_studio/03_prompts/*.docx
+resume_studio/03_prompts/*.pdf
+resume_studio/04_outputs/
+ref_docs/
+.claude/
+
+# ============================================================
+# Python Environments, Caches & Build Artifacts
+# ============================================================
+.venv/
+**/.venv/
+venv/
+**/venv/
+env/
+ENV/
+.env
+**/__pycache__/
+*.py[cod]
+*$py.class
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+
+# ============================================================
+# Local Scraped Job Outputs, Annotations & Exports
+# ============================================================
+boss_jobs_*.json
+boss_details_*.json
+job_annotations.json
+refresh_targets.json
+*.csv
+
+# ============================================================
+# IDE, OS & Local Tooling Files
+# ============================================================
+.idea/
+.vscode/
+.DS_Store
+._*
+Thumbs.db
+docs/
+.baoyu-skills/
+./zcode
+
+# Keep AGENTS.md tracked
+!AGENTS.md

@@ -1,0 +1,880 @@
+#!/usr/bin/env python3
+"""Inject tailored experiences into a Word (.docx) template and export PDF via Word COM."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+STUDIO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TEMPLATE = STUDIO_ROOT / "03_prompts" / "resume_template.docx"
+
+PLACEHOLDER_EXPERIENCE_BLOCK = "{{EXPERIENCE_BLOCK}}"
+PLACEHOLDER_WORK = "{{WORK_EXPERIENCE}}"
+PLACEHOLDER_PROJECT = "{{PROJECT_EXPERIENCE}}"
+ALL_PLACEHOLDERS = (
+    PLACEHOLDER_EXPERIENCE_BLOCK,
+    PLACEHOLDER_WORK,
+    PLACEHOLDER_PROJECT,
+)
+
+SECTION_STOP_KEYWORDS = (
+    "教育经历",
+    "教育背景",
+    "专业技能",
+    "技能证书",
+    "校园经历",
+    "荣誉奖项",
+)
+
+MC_ALTERNATE_CONTENT = "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
+
+
+def _local_name(tag: str) -> str:
+    return tag.split("}", 1)[-1] if "}" in tag else tag
+
+
+def _is_drawing_run(r_elem: Any) -> bool:
+    """Return True if a <w:r> element carries floating/inline drawings or AlternateContent."""
+    if _local_name(r_elem.tag) != "r":
+        return False
+    for child in r_elem:
+        if _local_name(child.tag) in ("drawing", "pict", "AlternateContent"):
+            return True
+    return False
+
+
+def _paragraph_all_text(p_elem: Any) -> str:
+    """Extract all <w:t> text inside a paragraph, including textboxes in AlternateContent."""
+    return "".join((t.text or "") for t in p_elem.iter(qn("w:t")))
+
+
+def _paragraph_plain_text(p_elem: Any) -> str:
+    """Extract <w:t> text only from non-drawing runs."""
+    parts: list[str] = []
+    for child in p_elem:
+        if _local_name(child.tag) == "r" and not _is_drawing_run(child):
+            for t in child.iter(qn("w:t")):
+                parts.append(t.text or "")
+    return "".join(parts)
+
+
+def _extract_drawing_runs(p_elem: Any) -> list[Any]:
+    return [deepcopy(r) for r in p_elem.findall(qn("w:r")) if _is_drawing_run(r)]
+
+
+def _iter_all_paragraphs(container: Any):
+    """Yield every <w:p> element in body and nested tables."""
+    for child in container:
+        lname = _local_name(child.tag)
+        if lname == "p":
+            yield child
+        elif lname == "tbl":
+            for tr in child.findall(qn("w:tr")):
+                for tc in tr.findall(qn("w:tc")):
+                    yield from _iter_all_paragraphs(tc)
+
+
+def _strip_drawing_and_content(p_elem: Any) -> Any:
+    """Deep-copy a paragraph preserving pPr only (all runs/bookmarks removed)."""
+    cloned = deepcopy(p_elem)
+    for child in list(cloned):
+        if _local_name(child.tag) != "pPr":
+            cloned.remove(child)
+    return cloned
+
+
+def _first_text_run_rpr(p_elem: Any) -> Any | None:
+    """Return a deep copy of the first non-drawing text run's rPr, or pPr/rPr."""
+    for r in p_elem.findall(qn("w:r")):
+        if _is_drawing_run(r):
+            continue
+        if r.find(qn("w:t")) is not None or r.find(qn("w:tab")) is not None:
+            rpr = r.find(qn("w:rPr"))
+            if rpr is not None:
+                return deepcopy(rpr)
+    ppr = p_elem.find(qn("w:pPr"))
+    if ppr is not None:
+        rpr = ppr.find(qn("w:rPr"))
+        if rpr is not None:
+            return deepcopy(rpr)
+    return None
+
+
+def _ensure_keep_next(p_elem: Any) -> None:
+    """Ensure <w:keepNext/> is set inside <w:pPr> so headings stay attached to body lines."""
+    ppr = p_elem.find(qn("w:pPr"))
+    if ppr is None:
+        ppr = OxmlElement("w:pPr")
+        p_elem.insert(0, ppr)
+    if ppr.find(qn("w:keepNext")) is not None:
+        return
+    p_style = ppr.find(qn("w:pStyle"))
+    insert_idx = list(ppr).index(p_style) + 1 if p_style is not None else 0
+    ppr.insert(insert_idx, OxmlElement("w:keepNext"))
+
+
+def _ensure_header_tabs(p_elem: Any, tab_positions: tuple[int, int] = (2700, 10650)) -> None:
+    """Configure clean left/right tab stops on a cloned header paragraph."""
+    ppr = p_elem.find(qn("w:pPr"))
+    if ppr is None:
+        ppr = OxmlElement("w:pPr")
+        p_elem.insert(0, ppr)
+    old_tabs = ppr.find(qn("w:tabs"))
+    if old_tabs is not None:
+        ppr.remove(old_tabs)
+    tabs = OxmlElement("w:tabs")
+    left_tab = OxmlElement("w:tab")
+    left_tab.set(qn("w:val"), "left")
+    left_tab.set(qn("w:pos"), str(tab_positions[0]))
+    right_tab = OxmlElement("w:tab")
+    right_tab.set(qn("w:val"), "right")
+    right_tab.set(qn("w:pos"), str(tab_positions[1]))
+    tabs.append(left_tab)
+    tabs.append(right_tab)
+    ppr.append(tabs)
+
+
+def _make_run_with_rpr(
+    text: str,
+    base_rpr: Any | None,
+    *,
+    bold: bool | None = None,
+    tab: bool = False,
+    bold_color: str = "000000",
+) -> Any:
+    r = OxmlElement("w:r")
+    if base_rpr is not None or bold is not None:
+        rpr = deepcopy(base_rpr) if base_rpr is not None else OxmlElement("w:rPr")
+        if bold is True:
+            if rpr.find(qn("w:b")) is None:
+                rpr.append(OxmlElement("w:b"))
+            if bold_color:
+                col = rpr.find(qn("w:color"))
+                if col is None:
+                    col = OxmlElement("w:color")
+                    rpr.append(col)
+                col.set(qn("w:val"), bold_color)
+                for attr in (qn("w:themeColor"), qn("w:themeTint"), qn("w:themeShade")):
+                    if attr in col.attrib:
+                        del col.attrib[attr]
+        elif bold is False:
+            b_el = rpr.find(qn("w:b"))
+            if b_el is not None:
+                rpr.remove(b_el)
+        r.append(rpr)
+
+    if tab:
+        r.append(OxmlElement("w:tab"))
+    else:
+        t = OxmlElement("w:t")
+        if text.startswith(" ") or text.endswith(" "):
+            t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        t.text = text
+        r.append(t)
+    return r
+
+
+def split_bullet_runs(text: str) -> list[tuple[str, bool]]:
+    """Split markdown **bold** segments into [(text, is_bold), ...] without leaking asterisks."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    tokens = re.split(r"(\*\*[^*]+\*\*)", cleaned)
+    result: list[tuple[str, bool]] = []
+    for tok in tokens:
+        if not tok:
+            continue
+        if tok.startswith("**") and tok.endswith("**") and len(tok) > 4:
+            result.append((tok[2:-2], True))
+        else:
+            result.append((tok, False))
+    return result
+
+
+def parse_markdown_experience(md_text: str) -> dict[str, Any]:
+    """Parse structured tailored_experience.md into the canonical dict schema."""
+    work_experiences: list[dict[str, Any]] = []
+    project_experiences: list[dict[str, Any]] = []
+
+    current_section = "work"
+    current_item: dict[str, Any] | None = None
+
+    def _flush() -> None:
+        nonlocal current_item
+        if current_item is None:
+            return
+        if current_section == "project":
+            project_experiences.append(current_item)
+        else:
+            work_experiences.append(current_item)
+        current_item = None
+
+    for raw_line in md_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("## "):
+            _flush()
+            sec_title = line[3:].strip()
+            if "项目" in sec_title:
+                current_section = "project"
+            else:
+                current_section = "work"
+            continue
+        if line.startswith("### "):
+            _flush()
+            parts = [p.strip() for p in line[4:].split("|")]
+            title_val = parts[0] if len(parts) > 0 else ""
+            period_val = parts[1] if len(parts) > 1 else ""
+            role_val = parts[2] if len(parts) > 2 else ""
+            if current_section == "project":
+                current_item = {
+                    "name": title_val,
+                    "period": period_val,
+                    "role": role_val,
+                    "summary": "",
+                    "bullets": [],
+                }
+            else:
+                current_item = {
+                    "company": title_val,
+                    "period": period_val,
+                    "role": role_val,
+                    "summary": "",
+                    "bullets": [],
+                }
+            continue
+        if current_item is None:
+            continue
+        if line.startswith("- ") or line.startswith("* "):
+            bullet_text = line[2:].strip()
+            if bullet_text:
+                current_item["bullets"].append(bullet_text)
+        elif not line.startswith("#"):
+            summary_line = line.lstrip("> ").strip()
+            if current_item["summary"]:
+                current_item["summary"] += " " + summary_line
+            else:
+                current_item["summary"] = summary_line
+
+    _flush()
+    return {
+        "work_experiences": work_experiences,
+        "project_experiences": project_experiences,
+    }
+
+
+def load_tailored_input(input_path: Path) -> dict[str, Any]:
+    """Load tailored experiences from JSON or structured Markdown."""
+    input_path = Path(input_path)
+    if not input_path.is_file():
+        raise FileNotFoundError(f"输入经历文件不存在: {input_path}")
+    text = input_path.read_text(encoding="utf-8")
+    if input_path.suffix.lower() == ".json":
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("tailored_experience.json 顶层必须是 JSON 对象")
+        return {
+            "job_id": str(data.get("job_id") or ""),
+            "target_role": str(data.get("target_role") or ""),
+            "work_experiences": list(data.get("work_experiences") or []),
+            "project_experiences": list(data.get("project_experiences") or []),
+        }
+    return parse_markdown_experience(text)
+
+
+def _create_fallback_bullet_p(base_p: Any) -> tuple[Any, Any | None, str]:
+    """Build a fallback bullet paragraph prototype if template has no numPr sample."""
+    p = _strip_drawing_and_content(base_p)
+    ppr = p.find(qn("w:pPr"))
+    if ppr is None:
+        ppr = OxmlElement("w:pPr")
+        p.insert(0, ppr)
+    ind = ppr.find(qn("w:ind"))
+    if ind is None:
+        ind = OxmlElement("w:ind")
+        ppr.append(ind)
+    ind.set(qn("w:left"), "360")
+    ind.set(qn("w:hanging"), "220")
+    rpr = _first_text_run_rpr(base_p)
+    return p, rpr, "• "
+
+
+def _sample_styles_from_paragraphs(paragraphs: list[Any]) -> dict[str, Any]:
+    """Sample header, summary, bullet, and spacer paragraph templates from existing paragraphs."""
+    header_p = None
+    header_rpr = None
+    summary_p = None
+    summary_rpr = None
+    bullet_p = None
+    bullet_rpr = None
+    spacer_p = None
+
+    for p in paragraphs:
+        plain = _paragraph_plain_text(p).strip()
+        ppr = p.find(qn("w:pPr"))
+        has_num = ppr is not None and ppr.find(qn("w:numPr")) is not None
+        has_tab = p.find(f".//{qn('w:tab')}") is not None
+        rpr = _first_text_run_rpr(p)
+        is_bold = rpr is not None and rpr.find(qn("w:b")) is not None
+
+        if header_p is None and plain and (has_tab or is_bold):
+            header_p = _strip_drawing_and_content(p)
+            _ensure_header_tabs(header_p)
+            header_rpr = rpr
+            continue
+        if has_num and plain and bullet_p is None:
+            bullet_p = _strip_drawing_and_content(p)
+            bullet_rpr = rpr
+            continue
+        if not has_num and plain and not is_bold and summary_p is None:
+            summary_p = _strip_drawing_and_content(p)
+            summary_rpr = rpr
+            continue
+        if not plain and not _extract_drawing_runs(p) and spacer_p is None:
+            spacer_p = _strip_drawing_and_content(p)
+
+    anchor_p = next(
+        (el for el in (header_p, summary_p, bullet_p) if el is not None),
+        paragraphs[0] if paragraphs else OxmlElement("w:p"),
+    )
+    if header_p is None:
+        header_p = _strip_drawing_and_content(anchor_p)
+        _ensure_header_tabs(header_p)
+        header_rpr = _first_text_run_rpr(anchor_p)
+    if summary_p is None:
+        summary_p = _strip_drawing_and_content(bullet_p if bullet_p is not None else anchor_p)
+        ppr = summary_p.find(qn("w:pPr"))
+        if ppr is not None and ppr.find(qn("w:numPr")) is not None:
+            ppr.remove(ppr.find(qn("w:numPr")))
+        summary_rpr = bullet_rpr if bullet_rpr is not None else _first_text_run_rpr(anchor_p)
+    bullet_prefix = ""
+    if bullet_p is None:
+        bullet_p, bullet_rpr, bullet_prefix = _create_fallback_bullet_p(summary_p)
+    if spacer_p is None:
+        spacer_p = OxmlElement("w:p")
+
+    return {
+        "header_p": header_p,
+        "header_rpr": header_rpr,
+        "summary_p": summary_p,
+        "summary_rpr": summary_rpr,
+        "bullet_p": bullet_p,
+        "bullet_rpr": bullet_rpr,
+        "bullet_prefix": bullet_prefix,
+        "spacer_p": spacer_p,
+    }
+
+
+def _render_experience_paragraphs(
+    items: list[dict[str, Any]],
+    styles: dict[str, Any],
+    *,
+    section_heading: str = "",
+    add_trailing_spacer: bool = False,
+) -> list[Any]:
+    """Render a list of work or project experiences into <w:p> elements."""
+    out: list[Any] = []
+    if not items:
+        return out
+
+    if section_heading:
+        sec_p = deepcopy(styles["header_p"])
+        _ensure_keep_next(sec_p)
+        sec_p.append(_make_run_with_rpr(section_heading, styles["header_rpr"], bold=True))
+        out.append(sec_p)
+
+    for idx, item in enumerate(items):
+        title_text = str(item.get("company") or item.get("name") or "").strip()
+        period_text = str(item.get("period") or "").strip()
+        role_text = str(item.get("role") or "").strip()
+        summary_text = str(item.get("summary") or "").strip()
+        bullets = [str(b).strip() for b in (item.get("bullets") or []) if str(b).strip()]
+
+        if period_text or title_text or role_text:
+            hp = deepcopy(styles["header_p"])
+            if summary_text or bullets:
+                _ensure_keep_next(hp)
+            parts = [p for p in (period_text, title_text, role_text) if p]
+            if period_text and title_text and role_text:
+                hp.append(_make_run_with_rpr(period_text, styles["header_rpr"], bold=True))
+                hp.append(_make_run_with_rpr("", styles["header_rpr"], bold=True, tab=True))
+                hp.append(_make_run_with_rpr(title_text, styles["header_rpr"], bold=True))
+                hp.append(_make_run_with_rpr("", styles["header_rpr"], bold=True, tab=True))
+                hp.append(_make_run_with_rpr(role_text, styles["header_rpr"], bold=True))
+            else:
+                hp.append(_make_run_with_rpr("   ".join(parts), styles["header_rpr"], bold=True))
+            out.append(hp)
+
+        if summary_text:
+            sp = deepcopy(styles["summary_p"])
+            if bullets:
+                _ensure_keep_next(sp)
+            sp.append(_make_run_with_rpr(summary_text, styles["summary_rpr"], bold=False))
+            out.append(sp)
+
+        for b_text in bullets:
+            bp = deepcopy(styles["bullet_p"])
+            prefix = styles.get("bullet_prefix", "")
+            if prefix:
+                bp.append(_make_run_with_rpr(prefix, styles["bullet_rpr"], bold=False))
+            for seg_text, is_bold in split_bullet_runs(b_text):
+                bp.append(
+                    _make_run_with_rpr(
+                        seg_text,
+                        styles["bullet_rpr"],
+                        bold=True if is_bold else False,
+                    )
+                )
+            out.append(bp)
+
+        if idx < len(items) - 1 or add_trailing_spacer:
+            out.append(deepcopy(styles["spacer_p"]))
+
+    return out
+
+
+def _attach_drawings_to_first_paragraph(paragraphs: list[Any], drawings: list[Any], fallback_base: Any) -> list[Any]:
+    if not drawings:
+        return paragraphs
+    if not paragraphs:
+        anchor = _strip_drawing_and_content(fallback_base)
+        paragraphs = [anchor]
+    first_p = paragraphs[0]
+    insert_pos = 1 if (len(first_p) > 0 and _local_name(first_p[0].tag) == "pPr") else 0
+    for offset, dr in enumerate(drawings):
+        first_p.insert(insert_pos + offset, dr)
+    return paragraphs
+
+
+def _inject_placeholder_mode(doc: Document, data: dict[str, Any]) -> tuple[bool, str]:
+    body = doc.element.body
+    all_paras = list(_iter_all_paragraphs(body))
+    targets: list[tuple[Any, str]] = []
+    for p in all_paras:
+        plain = _paragraph_plain_text(p)
+        for token in ALL_PLACEHOLDERS:
+            if token in plain:
+                targets.append((p, token))
+                break
+
+    if not targets:
+        return False, ""
+
+    doc_styles = _sample_styles_from_paragraphs(all_paras)
+    work_items = data.get("work_experiences") or []
+    proj_items = data.get("project_experiences") or []
+
+    for p_elem, token in targets:
+        parent = p_elem.getparent()
+        if parent is None:
+            continue
+        drawings = _extract_drawing_runs(p_elem)
+        local_styles = dict(doc_styles)
+        local_rpr = _first_text_run_rpr(p_elem)
+        if local_rpr is not None and doc_styles.get("summary_rpr") is None:
+            local_styles["summary_rpr"] = local_rpr
+
+        if token == PLACEHOLDER_WORK:
+            rendered = _render_experience_paragraphs(work_items, local_styles)
+        elif token == PLACEHOLDER_PROJECT:
+            rendered = _render_experience_paragraphs(proj_items, local_styles)
+        else:
+            rendered = _render_experience_paragraphs(
+                work_items,
+                local_styles,
+                add_trailing_spacer=bool(work_items and proj_items),
+            )
+            if proj_items:
+                rendered.extend(
+                    _render_experience_paragraphs(
+                        proj_items,
+                        local_styles,
+                        section_heading="核心项目经历" if work_items else "",
+                    )
+                )
+
+        rendered = _attach_drawings_to_first_paragraph(rendered, drawings, p_elem)
+        idx = list(parent).index(p_elem)
+        for offset, new_p in enumerate(rendered):
+            parent.insert(idx + offset, new_p)
+        parent.remove(p_elem)
+
+    return True, "placeholder"
+
+
+def _inject_auto_region_mode(doc: Document, data: dict[str, Any]) -> str:
+    body = doc.element.body
+    children = list(body)
+
+    start_idx = None
+    for idx, ch in enumerate(children):
+        if _local_name(ch.tag) != "p":
+            continue
+        all_txt = _paragraph_all_text(ch)
+        if "工作经历" in all_txt or "工作经验" in all_txt:
+            start_idx = idx
+            break
+
+    if start_idx is None:
+        raise ValueError("模板中未找到 {{EXPERIENCE_BLOCK}} / {{WORK_EXPERIENCE}} 占位符，也未检测到「工作经历」起始区块。")
+
+    end_idx = len(children)
+    for idx in range(start_idx + 1, len(children)):
+        ch = children[idx]
+        if _local_name(ch.tag) == "sectPr":
+            end_idx = idx
+            break
+        if _local_name(ch.tag) == "p":
+            all_txt = _paragraph_all_text(ch)
+            if any(kw in all_txt for kw in SECTION_STOP_KEYWORDS):
+                end_idx = idx
+                break
+
+    region_elems = children[start_idx:end_idx]
+    region_paras = [el for el in region_elems if _local_name(el.tag) == "p"]
+    styles = _sample_styles_from_paragraphs(region_paras)
+
+    preserved_drawings: list[Any] = []
+    for p in region_paras:
+        preserved_drawings.extend(_extract_drawing_runs(p))
+
+    work_items = data.get("work_experiences") or []
+    proj_items = data.get("project_experiences") or []
+    rendered = _render_experience_paragraphs(
+        work_items,
+        styles,
+        add_trailing_spacer=bool(work_items and proj_items),
+    )
+    if proj_items:
+        rendered.extend(
+            _render_experience_paragraphs(
+                proj_items,
+                styles,
+                section_heading="核心项目经历" if work_items else "",
+            )
+        )
+
+    rendered = _attach_drawings_to_first_paragraph(rendered, preserved_drawings, region_paras[0])
+
+    for el in region_elems:
+        body.remove(el)
+    for offset, new_p in enumerate(rendered):
+        body.insert(start_idx + offset, new_p)
+
+    return "auto_region"
+
+
+def assemble_docx(input_path: Path, template_path: Path, output_docx: Path) -> dict[str, Any]:
+    """Load tailored experience data, inject into template_path, and save output_docx."""
+    template_path = Path(template_path)
+    output_docx = Path(output_docx)
+    if not template_path.is_file():
+        raise FileNotFoundError(f"Word 模板不存在: {template_path}")
+
+    data = load_tailored_input(input_path)
+    doc = Document(str(template_path))
+
+    matched, mode = _inject_placeholder_mode(doc, data)
+    if not matched:
+        mode = _inject_auto_region_mode(doc, data)
+
+    output_docx.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(output_docx))
+    return {
+        "mode": mode,
+        "docx_path": str(output_docx.resolve()),
+        "work_count": len(data.get("work_experiences") or []),
+        "project_count": len(data.get("project_experiences") or []),
+    }
+
+
+def export_pdf_via_word_com(docx_path: Path, pdf_path: Path) -> int:
+    """Export docx to pdf using local Microsoft Word COM and return exact page count."""
+    docx_abs = str(Path(docx_path).resolve())
+    pdf_abs = str(Path(pdf_path).resolve())
+    Path(pdf_abs).parent.mkdir(parents=True, exist_ok=True)
+
+    ps_script = """
+$ErrorActionPreference = 'Stop'
+$docxPath = $env:RS_DOCX_PATH
+$pdfPath = $env:RS_PDF_PATH
+$word = $null
+$doc = $null
+try {
+    $word = New-Object -ComObject Word.Application
+    $word.Visible = $false
+    $word.DisplayAlerts = 0
+    $doc = $word.Documents.Open($docxPath, $false, $true)
+    $doc.Repaginate()
+    $pages = [int]$doc.ComputeStatistics(2)
+    $doc.ExportAsFixedFormat($pdfPath, 17)
+    Write-Output ("PAGE_COUNT=" + $pages)
+} finally {
+    if ($doc -ne $null) {
+        try { $doc.Close([ref]$false) } catch {}
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc)
+    }
+    if ($word -ne $null) {
+        try { $word.Quit() } catch {}
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word)
+    }
+    [GC]::Collect()
+    [GC]::WaitForPendingFinalizers()
+}
+""".strip()
+
+    env = dict(os.environ)
+    env["RS_DOCX_PATH"] = docx_abs
+    env["RS_PDF_PATH"] = pdf_abs
+
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=90,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err_msg = (proc.stderr or proc.stdout or "Word COM 执行失败").strip()
+        raise RuntimeError(f"Word COM 导出 PDF 失败: {err_msg}")
+
+    match = re.search(r"PAGE_COUNT=(\d+)", proc.stdout or "")
+    if not match:
+        raise RuntimeError(f"Word COM 未返回页数: {proc.stdout!r}")
+    return int(match.group(1))
+
+
+def _keyword_variants(kw: str) -> list[str]:
+    clean = kw.strip().strip("`").strip()
+    if not clean:
+        return []
+    variants = [clean]
+    m = re.match(r"^(.+?)[（(]([^）)]+)[）)]$", clean)
+    if m:
+        for part in (m.group(1).strip(), m.group(2).strip()):
+            if part:
+                variants.append(part)
+    return list(dict.fromkeys(variants))
+
+
+def _keyword_in_norm_text(kw: str, raw_text: str, compact_text: str) -> bool:
+    for term in _keyword_variants(kw):
+        if re.fullmatch(r"[A-Za-z0-9_+.\-/ ]+", term):
+            if re.search(rf"(?i)(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", raw_text):
+                return True
+        else:
+            compact_term = re.sub(r"\s+", "", term).lower()
+            if compact_term and compact_term in compact_text:
+                return True
+    return False
+
+
+def _collect_source_text(data: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for sec in ("work_experiences", "project_experiences"):
+        for item in data.get(sec) or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("summary"):
+                parts.append(str(item["summary"]).replace("**", ""))
+            for b in item.get("bullets") or []:
+                parts.append(str(b or "").replace("**", ""))
+    return "\n".join(parts)
+
+
+def verify_pdf_ats_text(
+    pdf_path: Path,
+    data: dict[str, Any],
+    expected_keywords: list[str] | None = None,
+) -> dict[str, Any]:
+    """Extract PDF text layer via PyMuPDF and verify ATS readability without garbled/broken words."""
+    pdf_path = Path(pdf_path)
+    if not pdf_path.is_file():
+        return {
+            "checked": False,
+            "ok": True,
+            "reason": "pdf_file_missing",
+            "page_text_lengths": [],
+            "garbled_count": 0,
+            "missing_companies": [],
+            "missing_keywords_in_pdf": [],
+        }
+
+    import pymupdf  # pre-installed in resume_studio/.venv
+
+    page_texts: list[str] = []
+    with pymupdf.open(str(pdf_path)) as doc:
+        for page in doc:
+            page_texts.append(page.get_text("text") or "")
+
+    page_text_lengths = [len(t.strip()) for t in page_texts]
+    raw_pdf_text = "\n".join(page_texts)
+    # Collapse line breaks inside broken words (keep spaces between ASCII tokens)
+    norm_pdf_text = re.sub(r"-\s*\n\s*", "", raw_pdf_text)
+    norm_pdf_text = re.sub(r"\s+", " ", norm_pdf_text)
+    compact_pdf_text = re.sub(r"\s+", "", raw_pdf_text).lower()
+    garbled_count = raw_pdf_text.count("\ufffd")
+
+    missing_companies: list[str] = []
+    for exp in data.get("work_experiences") or []:
+        if not isinstance(exp, dict):
+            continue
+        comp = str(exp.get("company") or "").strip()
+        if not comp:
+            continue
+        comp_compact = re.sub(r"[\s()（）]", "", comp).lower()
+        pdf_no_paren = re.sub(r"[\s()（）]", "", raw_pdf_text).lower()
+        if comp_compact and comp_compact not in pdf_no_paren:
+            missing_companies.append(comp)
+
+    missing_keywords_in_pdf: list[str] = []
+    source_text = _collect_source_text(data)
+    source_compact = re.sub(r"\s+", "", source_text).lower()
+    for kw in expected_keywords or []:
+        clean_kw = kw.strip().strip("`")
+        if not clean_kw:
+            continue
+        # Only verify keywords that actually appear in the input tailored JSON
+        if not _keyword_in_norm_text(clean_kw, source_text, source_compact):
+            continue
+        if not _keyword_in_norm_text(clean_kw, norm_pdf_text, compact_pdf_text):
+            missing_keywords_in_pdf.append(clean_kw)
+
+    ok = (
+        len(page_text_lengths) > 0
+        and all(n > 0 for n in page_text_lengths)
+        and garbled_count == 0
+        and not missing_companies
+        and not missing_keywords_in_pdf
+    )
+
+    return {
+        "checked": True,
+        "ok": ok,
+        "page_text_lengths": page_text_lengths,
+        "garbled_count": garbled_count,
+        "missing_companies": missing_companies,
+        "missing_keywords_in_pdf": missing_keywords_in_pdf,
+    }
+
+
+def _parse_verify_keywords(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return list(dict.fromkeys(x.strip() for x in re.split(r"[,，、;；]", raw) if x.strip()))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="将定制工作/项目经历注入 Word 模板并导出 PDF。")
+    parser.add_argument("--input", required=True, help="tailored_experience.json 或 .md 路径")
+    parser.add_argument("--template", default=str(DEFAULT_TEMPLATE), help="现成 Word 简历模板路径")
+    parser.add_argument("--output-docx", required=True, help="输出 .docx 路径")
+    parser.add_argument("--output-pdf", default=None, help="输出 .pdf 路径（默认同目录同名 .pdf）")
+    parser.add_argument("--no-pdf", action="store_true", help="仅生成 .docx，不调用 Word 导出 .pdf")
+    parser.add_argument("--max-pages", type=int, default=None, help="目标最大页数，超出则返回告警退出码 2")
+    parser.add_argument("--verify-keywords", default=None, help="导出 PDF 后需回抽验证的关键词（逗号/顿号分隔）")
+    parser.add_argument("--strict-ats", action="store_true", help="PDF ATS 文本层校验失败时返回退出码 3")
+    parser.add_argument("--json-result", action="store_true", help="输出结构化 JSON 结果")
+    args = parser.parse_args(argv)
+
+    input_path = Path(args.input)
+    template_path = Path(args.template)
+    output_docx = Path(args.output_docx)
+    output_pdf = Path(args.output_pdf) if args.output_pdf else output_docx.with_suffix(".pdf")
+
+    try:
+        data_obj = load_tailored_input(input_path)
+        info = assemble_docx(input_path, template_path, output_docx)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+        print(f"[ERROR] 组装 .docx 失败: {exc}", file=sys.stderr)
+        return 1
+
+    warnings: list[str] = []
+    page_count: int | None = None
+    over_page = False
+    pdf_result_path = ""
+    ats_check: dict[str, Any] = {
+        "checked": False,
+        "ok": True,
+        "page_text_lengths": [],
+        "garbled_count": 0,
+        "missing_companies": [],
+        "missing_keywords_in_pdf": [],
+    }
+
+    if not args.no_pdf:
+        try:
+            page_count = export_pdf_via_word_com(output_docx, output_pdf)
+            pdf_result_path = str(output_pdf.resolve())
+            if args.max_pages is not None and page_count > args.max_pages:
+                over_page = True
+                warnings.append(
+                    f"导出 PDF 页数为 {page_count} 页，超出预设上限 {args.max_pages} 页，建议收紧 Bullet 长度或删减边缘经历。"
+                )
+            ats_check = verify_pdf_ats_text(
+                output_pdf,
+                data_obj,
+                expected_keywords=_parse_verify_keywords(args.verify_keywords),
+            )
+            if ats_check.get("checked") and not ats_check.get("ok"):
+                warnings.append(
+                    "PDF ATS 文本层回抽校验异常："
+                    f"空页/长度={ats_check['page_text_lengths']}, "
+                    f"乱码数={ats_check['garbled_count']}, "
+                    f"缺失公司={ats_check['missing_companies']}, "
+                    f"缺失关键词={ats_check['missing_keywords_in_pdf']}"
+                )
+        except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
+            warnings.append(f"PDF 导出失败（已保留 .docx 存档，可手动打开另存为 PDF）: {exc}")
+
+    result = {
+        "docx_path": info["docx_path"],
+        "pdf_path": pdf_result_path,
+        "mode": info["mode"],
+        "work_count": info["work_count"],
+        "project_count": info["project_count"],
+        "page_count": page_count,
+        "max_pages": args.max_pages,
+        "over_page": over_page,
+        "ats_check": ats_check,
+        "warnings": warnings,
+    }
+
+    if args.json_result:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"[OK] 已生成 Word 简历 ({info['mode']}): {result['docx_path']}")
+        if pdf_result_path:
+            print(f"[OK] 已导出 PDF ({page_count} 页): {pdf_result_path}")
+        for w in warnings:
+            print(f"[WARN] {w}", file=sys.stderr)
+
+    if over_page:
+        return 2
+    if args.strict_ats and ats_check.get("checked") and not ats_check.get("ok"):
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

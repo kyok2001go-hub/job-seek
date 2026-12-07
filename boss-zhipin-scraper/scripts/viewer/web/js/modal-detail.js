@@ -1,0 +1,590 @@
+import { priorityClassName, safeHttpUrl, splitTags, statusClassName } from "./constants.js";
+import { renderModalOutputTab } from "./modal-artifacts.js";
+import { openNoteModal } from "./modals-action.js";
+import { createDomainTagElement, el, getAnnotation, getOutputInfo, rowJobId, state } from "./state.js";
+import { makeActiveCell, makeDiffBadge } from "./table.js";
+
+export function syncModalAnnotationControls(row) {
+  if (!row) return;
+  const ann = getAnnotation(row.annKey);
+  row.annotation = ann;
+  el.modalStarBtn.textContent = ann.starred ? "★ 已标星" : "☆ 标星";
+  el.modalStarBtn.classList.toggle("btn-star-active", ann.starred);
+  el.modalPrioritySelect.value = ann.priority || "";
+  el.modalPrioritySelect.className = `priority-select modal-priority-select ${priorityClassName(ann.priority)}`;
+  el.modalStatusSelect.value = ann.status;
+  el.modalStatusSelect.className = `status-select ${statusClassName(ann.status)}`;
+  if (el.modalJumpNote) {
+    const hasNote = Boolean(ann.note);
+    el.modalJumpNote.classList.toggle("has-note", hasNote);
+    el.modalJumpNote.title = hasNote ? "定位到我的备注（已有备注）" : "定位到我的备注";
+  }
+  const noteCard = document.getElementById("modalNoteCard");
+  if (noteCard) {
+    renderModalNoteCardContent(noteCard, row);
+  }
+}
+
+export function renderHighlightedText(container, text, query) {
+  container.textContent = "";
+  if (!query) {
+    container.textContent = text;
+    return;
+  }
+  const lowerText = text.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  let cursor = 0;
+  let pos = lowerText.indexOf(lowerQuery, cursor);
+  while (pos !== -1) {
+    if (pos > cursor) {
+      container.appendChild(document.createTextNode(text.slice(cursor, pos)));
+    }
+    const mark = document.createElement("mark");
+    mark.className = "hl";
+    mark.textContent = text.slice(pos, pos + query.length);
+    container.appendChild(mark);
+    cursor = pos + query.length;
+    pos = lowerText.indexOf(lowerQuery, cursor);
+  }
+  if (cursor < text.length) {
+    container.appendChild(document.createTextNode(text.slice(cursor)));
+  }
+}
+
+export function buildRawKeyValueTable(obj) {
+  const table = document.createElement("table");
+  table.className = "raw-table";
+  const tbody = document.createElement("tbody");
+  for (const [key, value] of Object.entries(obj || {})) {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.textContent = key;
+    const td = document.createElement("td");
+    if (value === null || value === undefined) {
+      td.textContent = "null";
+    } else if (typeof value === "object") {
+      td.textContent = JSON.stringify(value, null, 2);
+    } else {
+      td.textContent = String(value);
+    }
+    tr.append(th, td);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  return table;
+}
+
+export function syncModalTabsUI(row) {
+  const outInfo = getOutputInfo(rowJobId(row));
+  const hasOutput = Boolean(outInfo);
+  el.modalTabGreeting.disabled = !hasOutput;
+  el.modalTabAnalysis.disabled = !hasOutput;
+  el.modalTabGreeting.title = hasOutput
+    ? `查看最新打招呼话术（${outInfo.latest_dir_name}）`
+    : "暂无已生成的简历产物";
+  el.modalTabAnalysis.title = hasOutput
+    ? `查看最新匹配分析与面试稿（${outInfo.latest_dir_name}）`
+    : "暂无已生成的简历产物";
+
+  if (!hasOutput && state.activeModalTab !== "jd") {
+    state.activeModalTab = "jd";
+  }
+  const pairs = [
+    ["jd", el.modalTabJd],
+    ["greeting", el.modalTabGreeting],
+    ["analysis", el.modalTabAnalysis],
+  ];
+  for (const [key, btn] of pairs) {
+    const isActive = state.activeModalTab === key;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-selected", String(isActive));
+  }
+
+  if (el.modalJumpSignal) {
+    if (row && row.signal) {
+      el.modalJumpSignal.textContent = `${row.signal.tier} 级 · ${row.signal.score} 分`;
+      el.modalJumpSignal.className = `modal-tab modal-tab-jump modal-tab-signal tier-${row.signal.tier}`;
+      el.modalJumpSignal.title = `定位到岗位有效性诊断（${row.signal.tier_label || row.signal.tier + "级"}）`;
+    } else {
+      el.modalJumpSignal.textContent = "有效性诊断";
+      el.modalJumpSignal.className = "modal-tab modal-tab-jump modal-tab-signal";
+      el.modalJumpSignal.title = "定位到岗位有效性诊断";
+    }
+  }
+  if (el.modalJumpNote) {
+    const hasNote = Boolean(row && getAnnotation(row.annKey).note);
+    el.modalJumpNote.textContent = "备注";
+    el.modalJumpNote.classList.toggle("has-note", hasNote);
+    el.modalJumpNote.title = hasNote ? "定位到我的备注（已有备注）" : "定位到我的备注";
+  }
+}
+
+export function renderActiveModalTab(options = {}) {
+  const row = state.filteredRows[state.activeModalIndex];
+  if (!row) return;
+  syncModalTabsUI(row);
+  if (state.activeModalTab === "jd") {
+    renderModalJdBody(row);
+  } else if (state.activeModalTab === "greeting") {
+    renderModalOutputTab("greeting", row);
+  } else if (state.activeModalTab === "analysis") {
+    renderModalOutputTab("analysis", row);
+  }
+  if (!options.skipScrollReset) {
+    el.modalBody.scrollTop = 0;
+  }
+}
+
+export function jumpToModalJdSection(sectionId) {
+  const row = state.filteredRows[state.activeModalIndex];
+  if (!row) return;
+  if (state.activeModalTab !== "jd") {
+    state.activeModalTab = "jd";
+    renderActiveModalTab({ skipScrollReset: true });
+  }
+  const target = document.getElementById(sectionId);
+  if (!target) return;
+  const bodyRect = el.modalBody.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const nextTop = Math.max(0, el.modalBody.scrollTop + (targetRect.top - bodyRect.top) - 12);
+  el.modalBody.scrollTo({ top: nextTop, behavior: "smooth" });
+  target.classList.remove("modal-section-flash");
+  void target.offsetWidth;
+  target.classList.add("modal-section-flash");
+}
+
+export function openModal(filteredIdx) {
+  if (filteredIdx < 0 || filteredIdx >= state.filteredRows.length) return;
+  state.activeModalIndex = filteredIdx;
+  const row = state.filteredRows[filteredIdx];
+  const j = row.job;
+  const d = row.detail;
+
+  // 标题与业务领域标签
+  el.modalTitle.textContent = "";
+  el.modalTitle.appendChild(document.createTextNode(j.title || "(未命名岗位)"));
+  el.modalDomainTags.textContent = "";
+  for (const item of (row.domainItems || [])) {
+    el.modalDomainTags.appendChild(createDomainTagElement(item));
+  }
+
+  // 公司名称（大字号醒目区分，固定最多约10字宽度，hover 显示全称）
+  el.modalCompanyRow.textContent = "";
+  const companyName = String(j.boss_name || (d && d.company) || "").trim();
+  if (companyName) {
+    const companyUrl = safeHttpUrl(j.company_link);
+    const compEl = document.createElement(companyUrl ? "a" : "span");
+    compEl.className = "modal-company-name";
+    compEl.textContent = companyName;
+    compEl.title = companyUrl ? `${companyName}（点击打开公司主页）` : companyName;
+    if (companyUrl) {
+      compEl.href = companyUrl;
+      compEl.target = "_blank";
+      compEl.rel = "noopener noreferrer";
+    }
+    el.modalCompanyRow.appendChild(compEl);
+    el.modalCompanyRow.style.display = "inline-flex";
+  } else {
+    el.modalCompanyRow.style.display = "none";
+  }
+
+  // 薪资行
+  el.modalSalaryLine.textContent = "";
+  const sal = document.createElement("span");
+  sal.className = "modal-salary";
+  sal.textContent = j.salary || (d && d.salary) || "薪资未标注";
+  el.modalSalaryLine.appendChild(sal);
+  if (j.salary_source) {
+    const src = document.createElement("span");
+    src.className = "badge badge-nojd";
+    src.textContent = `salary_source: ${j.salary_source}`;
+    el.modalSalaryLine.appendChild(src);
+  }
+  el.modalSalaryLine.appendChild(makeActiveCell(row.resolvedActive));
+  el.modalSalaryLine.appendChild(makeDiffBadge(row.diff));
+  const scrapedPill = document.createElement("span");
+  scrapedPill.className = "scraped-time-pill";
+  scrapedPill.textContent = `抓取：${row.latestScrapedAt || "-"}`;
+  if (row.latestScrapedAt) {
+    const srcInfo = [row.latestScrapedSource, row.latestScrapedFile].filter(Boolean).join(" · ");
+    scrapedPill.title = srcInfo ? `最新获取时间：${row.latestScrapedAt}（${srcInfo}）` : `最新获取时间：${row.latestScrapedAt}`;
+  }
+  el.modalSalaryLine.appendChild(scrapedPill);
+  const modalJobId = String(j.job_id || (d && d.job_id) || "").trim();
+  if (modalJobId) {
+    const jobIdPill = document.createElement("span");
+    jobIdPill.className = "job-id-pill";
+    jobIdPill.textContent = `ID: ${modalJobId}`;
+    jobIdPill.title = `岗位唯一标识 job_id：${modalJobId}`;
+    el.modalSalaryLine.appendChild(jobIdPill);
+  }
+
+  // 元信息胶囊
+  el.modalMetaChips.textContent = "";
+  const metaParts = [
+    j.company_scale,
+    j.company_stage,
+    j.company_industry,
+    j.location || (d && d.location),
+    (d && d.tags_list) || j.tags,
+    j.boss_title ? `招聘者：${j.boss_title}` : "",
+  ].filter(Boolean);
+  for (const text of metaParts) {
+    const chip = document.createElement("span");
+    chip.className = "meta-chip";
+    chip.textContent = text;
+    el.modalMetaChips.appendChild(chip);
+  }
+
+  // 工具栏状态与【简历文件】按钮
+  el.prevJobBtn.disabled = filteredIdx <= 0;
+  el.nextJobBtn.disabled = filteredIdx >= state.filteredRows.length - 1;
+  el.modalIndexText.textContent = `${filteredIdx + 1} / ${state.filteredRows.length}`;
+  el.copyJobIdBtn.disabled = !modalJobId;
+  el.copyJdBtn.disabled = !row.hasJd;
+
+  const outInfo = getOutputInfo(modalJobId);
+  el.modalOutputFolderBtn.disabled = !outInfo;
+  el.modalOutputFolderBtn.classList.toggle("has-output", Boolean(outInfo));
+  if (outInfo) {
+    el.modalOutputFolderBtn.textContent = outInfo.count > 1 ? `简历文件 · ${outInfo.count}` : "简历文件：已生成";
+    el.modalOutputFolderBtn.title = `最新目录：${outInfo.latest_dir_name}（点击打开文件夹）`;
+  } else {
+    el.modalOutputFolderBtn.textContent = "简历文件：无";
+    el.modalOutputFolderBtn.title = "该岗位暂无已生成的简历文件夹";
+  }
+  syncModalAnnotationControls(row);
+
+  const jobUrl = safeHttpUrl(j.job_link || (d && (d.job_link || d.link)));
+  if (jobUrl) {
+    el.openBossLink.href = jobUrl;
+    el.openBossLink.style.display = "inline-flex";
+  } else {
+    el.openBossLink.style.display = "none";
+  }
+
+  state.activeModalTab = "jd";
+  renderActiveModalTab();
+  el.detailModal.classList.add("open");
+  document.body.classList.add("modal-open");
+}
+
+export function renderModalJdBody(row) {
+  const j = row.job;
+  const d = row.detail;
+
+  // 弹窗主体
+  el.modalBody.textContent = "";
+
+  // 1. JD 正文（标题行内附技能标签，超出省略，hover 气泡显示全部）
+  const jdSec = document.createElement("div");
+  jdSec.className = "modal-section";
+  jdSec.id = "modalJdSection";
+  const jdHeadRow = document.createElement("div");
+  jdHeadRow.className = "jd-heading-row";
+  const jdH = document.createElement("h3");
+  jdH.className = "section-heading";
+  jdH.textContent = "职位描述正文（jd）";
+  jdHeadRow.appendChild(jdH);
+
+  if (row.mergedSkills.length) {
+    const skillsWrap = document.createElement("div");
+    skillsWrap.className = "jd-inline-skills-wrap";
+    const skillsText = document.createElement("span");
+    skillsText.className = "jd-inline-skills-text";
+    skillsText.tabIndex = 0;
+    skillsText.textContent = row.mergedSkills.join(" · ");
+    skillsWrap.appendChild(skillsText);
+
+    const tooltip = document.createElement("div");
+    tooltip.className = "jd-inline-skills-tooltip";
+    tooltip.setAttribute("role", "tooltip");
+    for (const s of row.mergedSkills) {
+      const chip = document.createElement("span");
+      chip.className = "tag-chip";
+      chip.textContent = s;
+      tooltip.appendChild(chip);
+    }
+    skillsWrap.appendChild(tooltip);
+    jdHeadRow.appendChild(skillsWrap);
+  }
+  jdSec.appendChild(jdHeadRow);
+
+  if (row.hasJd) {
+    const jdBox = document.createElement("div");
+    jdBox.className = "jd-box";
+    const query = el.searchJdCheck.checked ? el.searchInput.value.trim() : "";
+    renderHighlightedText(jdBox, String(d.jd), query);
+    jdSec.appendChild(jdBox);
+  } else {
+    const warn = document.createElement("div");
+    warn.className = "jd-missing";
+    warn.textContent = "暂无该岗位的详情 JD 数据（当前详情文件中未匹配到对应 job_id / job_link，仅展示列表字段）。";
+    jdSec.appendChild(warn);
+  }
+  el.modalBody.appendChild(jdSec);
+
+  // 2. 福利待遇（welfare）
+  const welfareTags = splitTags(j.welfare);
+  if (welfareTags.length) {
+    const sec = document.createElement("div");
+    sec.className = "modal-section";
+    const h = document.createElement("h3");
+    h.className = "section-heading";
+    h.textContent = "福利待遇（welfare）";
+    const list = document.createElement("div");
+    list.className = "tag-list";
+    list.style.maxWidth = "none";
+    for (const w of welfareTags) {
+      const chip = document.createElement("span");
+      chip.className = "tag-chip";
+      chip.textContent = w;
+      list.appendChild(chip);
+    }
+    sec.append(h, list);
+    el.modalBody.appendChild(sec);
+  }
+
+  // 3. 岗位有效性诊断卡
+  const sigSec = document.createElement("div");
+  sigSec.className = "modal-section";
+  sigSec.id = "modalSignalCard";
+  if (row.signal) {
+    const sig = row.signal;
+    const card = document.createElement("div");
+    card.className = "signal-card";
+
+    const head = document.createElement("div");
+    head.className = "signal-card-head";
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "signal-card-title";
+    titleWrap.appendChild(document.createTextNode("岗位有效性诊断"));
+
+    const pill = document.createElement("span");
+    pill.className = `tier-pill tier-${sig.tier}`;
+    pill.textContent = `${sig.tier} 级 · ${sig.score} 分`;
+    titleWrap.appendChild(pill);
+
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "sub-text";
+    labelSpan.style.margin = "0";
+    labelSpan.textContent = sig.tier_label || "";
+    titleWrap.appendChild(labelSpan);
+
+    if (Array.isArray(sig.capped_by) && sig.capped_by.length && sig.raw_score > sig.score) {
+      const capNote = document.createElement("span");
+      capNote.className = "flag-chip";
+      capNote.textContent = `红旗封顶（原 ${sig.raw_score} → ${sig.score}）`;
+      titleWrap.appendChild(capNote);
+    }
+    head.appendChild(titleWrap);
+
+    if (sig.meta && sig.meta.history_runs > 1) {
+      const histSpan = document.createElement("span");
+      histSpan.className = "sub-text";
+      histSpan.style.margin = "0";
+      histSpan.textContent = `历史出现 ${sig.meta.history_runs} 轮 · 在架跨度 ${sig.meta.history_span_days} 天`;
+      head.appendChild(histSpan);
+    }
+    card.appendChild(head);
+
+    const sub = sig.subscores || {};
+    const barDefs = [
+      ["活跃与时效", sub.activity ?? 0, 35],
+      ["主体与真实度", sub.authority ?? 0, 25],
+      ["JD 信息密度", sub.jd_quality ?? 0, 25],
+      ["薪酬合理性", sub.salary ?? 0, 15],
+    ];
+    const barsWrap = document.createElement("div");
+    barsWrap.className = "signal-bars";
+    for (const [bLabel, bVal, bMax] of barDefs) {
+      const item = document.createElement("div");
+      item.className = "signal-bar-item";
+      const lbl = document.createElement("div");
+      lbl.className = "signal-bar-label";
+      const s1 = document.createElement("span");
+      s1.textContent = bLabel;
+      const s2 = document.createElement("span");
+      s2.textContent = `${bVal} / ${bMax}`;
+      lbl.append(s1, s2);
+      const track = document.createElement("div");
+      track.className = "signal-bar-track";
+      const fill = document.createElement("div");
+      fill.className = "signal-bar-fill";
+      fill.style.width = `${Math.max(0, Math.min(100, Math.round((bVal / bMax) * 100)))}%`;
+      track.appendChild(fill);
+      item.append(lbl, track);
+      barsWrap.appendChild(item);
+    }
+    card.appendChild(barsWrap);
+
+    const reasonsWrap = document.createElement("div");
+    reasonsWrap.className = "signal-reasons";
+
+    const posCol = document.createElement("div");
+    const posTitle = document.createElement("div");
+    posTitle.className = "signal-reason-title";
+    posTitle.textContent = "正向依据";
+    const posUl = document.createElement("ul");
+    posUl.className = "signal-reason-list pos";
+    const posItems = Array.isArray(sig.positives) && sig.positives.length ? sig.positives : ["暂无明显正向加分项"];
+    for (const txt of posItems) {
+      const li = document.createElement("li");
+      li.textContent = txt;
+      posUl.appendChild(li);
+    }
+    posCol.append(posTitle, posUl);
+
+    const riskCol = document.createElement("div");
+    const riskTitle = document.createElement("div");
+    riskTitle.className = "signal-reason-title";
+    riskTitle.textContent = "风险提醒";
+    const riskUl = document.createElement("ul");
+    riskUl.className = "signal-reason-list risk";
+    const riskItems = Array.isArray(sig.risks) && sig.risks.length ? sig.risks : ["暂无明显风险红旗"];
+    for (const txt of riskItems) {
+      const li = document.createElement("li");
+      li.textContent = txt;
+      riskUl.appendChild(li);
+    }
+    riskCol.append(riskTitle, riskUl);
+
+    reasonsWrap.append(posCol, riskCol);
+    card.appendChild(reasonsWrap);
+    sigSec.appendChild(card);
+  } else {
+    const note = document.createElement("div");
+    note.className = "jd-missing";
+    note.textContent = "离线导入模式下暂未生成服务端有效性诊断（通过本地目录模式加载可查看完整评分与历史快照诊断）。";
+    sigSec.appendChild(note);
+  }
+  el.modalBody.appendChild(sigSec);
+
+  // 4. 跨批次变更与来源记录（紧邻岗位有效性诊断，无变更时不显示）
+  if (row.diff && ((row.diff.changes && row.diff.changes.length) || row.diff.change_type === "CLOSED" || (row.diff.merge_meta && row.diff.merge_meta.seen_count > 1))) {
+    const diffSec = document.createElement("div");
+    diffSec.className = "modal-section";
+    diffSec.id = "modalDiffCard";
+    const dCard = document.createElement("div");
+    dCard.className = "diff-card";
+
+    const dHead = document.createElement("h3");
+    dHead.className = "section-heading";
+    dHead.textContent = row.diff.change_type === "CLOSED"
+      ? "岗位变更记录（已停招）"
+      : "跨批次变更与来源记录";
+    dCard.appendChild(dHead);
+
+    if (row.diff.change_type === "CLOSED") {
+      const p = document.createElement("div");
+      p.className = "flag-chip";
+      p.textContent = row.diff.close_reason || "详情页检测该职位已停止招聘";
+      dCard.appendChild(p);
+    }
+
+    if (row.diff.changes && row.diff.changes.length) {
+      const ul = document.createElement("ul");
+      ul.className = "diff-change-list";
+      for (const c of row.diff.changes) {
+        const li = document.createElement("li");
+        li.textContent = `${c.label}：${c.old} → ${c.new}`;
+        ul.appendChild(li);
+      }
+      dCard.appendChild(ul);
+    }
+
+    const mm = row.diff.merge_meta;
+    if (mm) {
+      const metaLine = document.createElement("div");
+      metaLine.className = "sub-text";
+      metaLine.style.marginTop = "8px";
+      const kws = (mm.source_keywords || []).join(" / ") || "-";
+      metaLine.textContent = `来源关键词：${kws} ｜ 出现批次数：${mm.seen_count} ｜ 首次：${mm.first_seen_at || "-"} ｜ 最近：${mm.last_seen_at || "-"}`;
+      dCard.appendChild(metaLine);
+    }
+
+    diffSec.appendChild(dCard);
+    el.modalBody.appendChild(diffSec);
+  }
+
+  // 5. 我的备注（note）
+  const noteSec = document.createElement("div");
+  noteSec.className = "modal-section";
+  noteSec.id = "modalNoteCard";
+  renderModalNoteCardContent(noteSec, row);
+  el.modalBody.appendChild(noteSec);
+
+  // 6. 原始字段全览
+  const rawSec = document.createElement("div");
+  rawSec.className = "modal-section";
+  const detailsEl = document.createElement("details");
+  detailsEl.className = "raw-fields-panel";
+  const summaryEl = document.createElement("summary");
+  summaryEl.textContent = "查看全部原始字段（boss_details / boss_jobs 原始键值）";
+  detailsEl.appendChild(summaryEl);
+
+  const rawGroups = document.createElement("div");
+  rawGroups.className = "raw-groups";
+
+  if (d) {
+    const dWrap = document.createElement("div");
+    const dTitle = document.createElement("div");
+    dTitle.className = "section-heading";
+    dTitle.textContent = "详情原始字段（boss_details）";
+    dWrap.append(dTitle, buildRawKeyValueTable(d));
+    rawGroups.appendChild(dWrap);
+  }
+
+  const jWrap = document.createElement("div");
+  const jTitle = document.createElement("div");
+  jTitle.className = "section-heading";
+  jTitle.textContent = "列表原始字段（boss_jobs）";
+  jWrap.append(jTitle, buildRawKeyValueTable(j));
+  rawGroups.appendChild(jWrap);
+
+  detailsEl.appendChild(rawGroups);
+  rawSec.appendChild(detailsEl);
+  el.modalBody.appendChild(rawSec);
+}
+
+export function renderModalNoteCardContent(container, row) {
+  container.textContent = "";
+  const ann = getAnnotation(row.annKey);
+  const card = document.createElement("div");
+  card.className = "modal-note-card";
+
+  const head = document.createElement("div");
+  head.className = "modal-note-head";
+  const heading = document.createElement("h3");
+  heading.className = "section-heading";
+  heading.style.margin = "0";
+  heading.textContent = "我的备注（note）";
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "btn btn-sm";
+  editBtn.textContent = ann.note ? "编辑备注" : "+ 添加备注";
+  editBtn.addEventListener("click", () => openNoteModal(row));
+  head.append(heading, editBtn);
+  card.appendChild(head);
+
+  if (ann.note) {
+    const p = document.createElement("p");
+    p.className = "modal-note-text";
+    p.textContent = ann.note;
+    card.appendChild(p);
+  } else {
+    const empty = document.createElement("div");
+    empty.className = "modal-note-empty";
+    empty.textContent = "暂无备注，点击右上角按钮记录沟通情况、内推线索或面经要点。";
+    card.appendChild(empty);
+  }
+  container.appendChild(card);
+}
+
+export function closeModal() {
+  el.detailModal.classList.remove("open");
+  if (!el.noteModal.classList.contains("open") && !el.batchStatusModal.classList.contains("open")) {
+    document.body.classList.remove("modal-open");
+  }
+  state.activeModalIndex = -1;
+}

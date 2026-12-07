@@ -1,0 +1,320 @@
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from docx import Document
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "scripts"
+PROMPTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "03_prompts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import assemble_resume as ar  # noqa: E402
+
+
+SAMPLE_PAYLOAD = {
+    "job_id": "a444988f8f3f7c6e",
+    "target_role": "AI 产品经理",
+    "work_experiences": [
+        {
+            "company": "星辰智能科技有限公司",
+            "role": "高级 AI 产品经理",
+            "period": "2023.06 - 2026.02",
+            "summary": "负责企业级智能体平台从 0 到 1 规划与核心工作流落地。",
+            "bullets": [
+                "**评测体系建设**：构建覆盖 5 类高频场景的 800 条黄金评测集，推动核心任务可用率由 71% 提升至 89%（内测口径）。",
+                "**RAG 检索治理**：联合算法设计切片与重排策略，将长文档问答首答准确率提升至 86%（评测集口径）。",
+            ],
+        },
+        {
+            "company": "示例SaaS科技有限公司",
+            "role": "产品经理",
+            "period": "2020.07 - 2021.07",
+            "summary": "负责知识商品与 AI 互动课业务线产品规划与迭代。",
+            "bullets": [
+                "**AI 互动课探索**：完成互动课场景设计与工具化落地，累计支持 30+ 期每周小迭代优化。",
+            ],
+        },
+    ],
+    "project_experiences": [
+        {
+            "name": "企业内部研发提效 Agent",
+            "role": "产品负责人",
+            "period": "2025.01 - 2025.10",
+            "summary": "",
+            "bullets": [
+                "**工作流编排**：打通需求评审到单测生成链路，单次用例编写耗时下降 35%（试点团队口径）。",
+            ],
+        }
+    ],
+}
+
+
+class AssembleResumeTests(unittest.TestCase):
+    def test_split_bullet_runs_and_markdown_parser(self):
+        segs = ar.split_bullet_runs("**评测体系**：构建 **800 条** 黄金评测集。")
+        self.assertEqual(
+            segs,
+            [("评测体系", True), ("：构建 ", False), ("800 条", True), (" 黄金评测集。", False)],
+        )
+
+        md = """
+## 工作经历
+### 测试公司 | 2024.01 - 2025.12 | AI PM
+负责智能体产品规划。
+- **核心成果**：实现上线闭环。
+
+## 项目经历
+### 多模态评测台 | 2025.03 - 2025.09 | 负责人
+- **评测集**：覆盖 500 条样本。
+"""
+        parsed = ar.parse_markdown_experience(md)
+        self.assertEqual(len(parsed["work_experiences"]), 1)
+        self.assertEqual(parsed["work_experiences"][0]["company"], "测试公司")
+        self.assertEqual(parsed["work_experiences"][0]["bullets"], ["**核心成果**：实现上线闭环。"])
+        self.assertEqual(len(parsed["project_experiences"]), 1)
+        self.assertEqual(parsed["project_experiences"][0]["name"], "多模态评测台")
+
+    def test_placeholder_mode_body_and_table_injection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_path = root / "tpl.docx"
+            inp_path = root / "exp.json"
+            out_path = root / "out.docx"
+
+            doc = Document()
+            doc.add_paragraph("姓名：测试候选人 | 电话：13800000000")
+            tbl = doc.add_table(rows=1, cols=2)
+            tbl.cell(0, 0).text = "工作经历"
+            tbl.cell(0, 1).text = "{{WORK_EXPERIENCE}}"
+            doc.add_paragraph("项目经历")
+            doc.add_paragraph("{{PROJECT_EXPERIENCE}}")
+            doc.add_paragraph("教育经历：本科")
+            doc.save(str(tpl_path))
+
+            inp_path.write_text(json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False), encoding="utf-8")
+            info = ar.assemble_docx(inp_path, tpl_path, out_path)
+            self.assertEqual(info["mode"], "placeholder")
+
+            res_doc = Document(str(out_path))
+            table_texts = "\n".join(p.text for p in res_doc.tables[0].cell(0, 1).paragraphs)
+            body_texts = "\n".join(p.text for p in res_doc.paragraphs)
+            self.assertIn("星辰智能科技有限公司", table_texts)
+            self.assertNotIn("{{WORK_EXPERIENCE}}", table_texts)
+            self.assertIn("企业内部研发提效 Agent", body_texts)
+            self.assertNotIn("{{PROJECT_EXPERIENCE}}", body_texts)
+            self.assertIn("教育经历：本科", body_texts)
+            self.assertNotIn("**", table_texts + body_texts)
+
+    def test_auto_region_mode_preserves_drawings_and_education_in_real_template(self):
+        real_tpl = PROMPTS_DIR / "resume_template.docx"
+        if not real_tpl.is_file():
+            self.skipTest("真实模板 resume_template.docx 尚未就位")
+
+        orig_doc = Document(str(real_tpl))
+        orig_header = ar._paragraph_all_text(orig_doc.paragraphs[0]._p).strip()
+        orig_drawings = ar._extract_drawing_runs(orig_doc.element.body[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            inp_path = root / "exp.json"
+            out_path = root / "real_out.docx"
+            inp_path.write_text(json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False), encoding="utf-8")
+
+            info = ar.assemble_docx(inp_path, real_tpl, out_path)
+            self.assertEqual(info["mode"], "auto_region")
+
+            res_doc = Document(str(out_path))
+            first_p = res_doc.element.body[0]
+            drawings = ar._extract_drawing_runs(first_p)
+            self.assertEqual(len(drawings), len(orig_drawings))
+
+            all_xml_text = "".join(ar._paragraph_all_text(p._p) for p in res_doc.paragraphs)
+            if orig_header:
+                self.assertIn(orig_header[:4], all_xml_text)
+            self.assertIn("工作经历", all_xml_text)
+            self.assertIn("教育经历", all_xml_text)
+            self.assertIn("星辰智能科技有限公司", all_xml_text)
+            self.assertIn("示例SaaS科技有限公司", all_xml_text)
+            self.assertIn("企业内部研发提效 Agent", all_xml_text)
+            self.assertNotIn("**", all_xml_text)
+
+    def test_cli_over_page_returns_exit_code_2_with_mocked_word_com(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_path = root / "tpl.docx"
+            inp_path = root / "exp.json"
+            out_docx = root / "out.docx"
+
+            doc = Document()
+            doc.add_paragraph("{{EXPERIENCE_BLOCK}}")
+            doc.save(str(tpl_path))
+            inp_path.write_text(json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False), encoding="utf-8")
+
+            fake_proc = subprocess.CompletedProcess(args=["powershell"], returncode=0, stdout="PAGE_COUNT=2\n", stderr="")
+            with mock.patch.object(ar.subprocess, "run", return_value=fake_proc):
+                rc = ar.main([
+                    "--input", str(inp_path),
+                    "--template", str(tpl_path),
+                    "--output-docx", str(out_docx),
+                    "--max-pages", "1",
+                    "--json-result",
+                ])
+            self.assertEqual(rc, 2)
+            self.assertTrue(out_docx.is_file())
+
+    def test_header_and_summary_have_keep_next_preventing_orphan_headings(self):
+        from docx.oxml.ns import qn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_path = root / "tpl.docx"
+            inp_path = root / "exp.json"
+            out_path = root / "out.docx"
+
+            doc = Document()
+            doc.add_paragraph("{{EXPERIENCE_BLOCK}}")
+            doc.save(str(tpl_path))
+            inp_path.write_text(json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False), encoding="utf-8")
+
+            ar.assemble_docx(inp_path, tpl_path, out_path)
+            res_doc = Document(str(out_path))
+
+            header_p = next(p for p in res_doc.paragraphs if "星辰智能科技有限公司" in p.text)
+            summary_p = next(p for p in res_doc.paragraphs if "负责企业级智能体平台" in p.text)
+            last_bullet_p = next(p for p in res_doc.paragraphs if "单次用例编写耗时下降" in p.text)
+
+            self.assertIsNotNone(header_p._p.find(f"{qn('w:pPr')}/{qn('w:keepNext')}"))
+            self.assertIsNotNone(summary_p._p.find(f"{qn('w:pPr')}/{qn('w:keepNext')}"))
+            self.assertIsNone(last_bullet_p._p.find(f"{qn('w:pPr')}/{qn('w:keepNext')}"))
+
+    def test_verify_pdf_ats_text_passes_on_clean_pdf(self):
+        import pymupdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pdf_path = root / "clean.pdf"
+            doc = pymupdf.open()
+            page = doc.new_page()
+            # Insert ASCII keywords and company-like text (note: default Helvetica only renders ASCII reliably)
+            page.insert_text(
+                (72, 72),
+                "Company: StarTech\nRAG Workflow Agent 800\n",
+            )
+            doc.save(str(pdf_path))
+            doc.close()
+
+            payload = {
+                "work_experiences": [
+                    {
+                        "company": "StarTech",
+                        "role": "AI PM",
+                        "period": "2023 - 2026",
+                        "summary": "",
+                        "bullets": ["Built RAG and Workflow Agent with 800 cases."],
+                    }
+                ],
+                "project_experiences": [],
+            }
+            res = ar.verify_pdf_ats_text(pdf_path, payload, expected_keywords=["RAG", "Workflow", "UnusedTerm"])
+            self.assertTrue(res["checked"])
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["garbled_count"], 0)
+            self.assertEqual(res["missing_companies"], [])
+            self.assertEqual(res["missing_keywords_in_pdf"], [])
+
+    def test_verify_pdf_ats_text_detects_empty_pdf_and_missing_keywords(self):
+        import pymupdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            empty_pdf = root / "empty.pdf"
+            doc = pymupdf.open()
+            doc.new_page()
+            doc.save(str(empty_pdf))
+            doc.close()
+
+            res_empty = ar.verify_pdf_ats_text(empty_pdf, SAMPLE_PAYLOAD, expected_keywords=["RAG"])
+            self.assertTrue(res_empty["checked"])
+            self.assertFalse(res_empty["ok"])
+            self.assertEqual(res_empty["page_text_lengths"], [0])
+
+            broken_pdf = root / "broken.pdf"
+            doc2 = pymupdf.open()
+            p2 = doc2.new_page()
+            p2.insert_text((72, 72), "Company: StarTech\nWork flow broken\n")
+            doc2.save(str(broken_pdf))
+            doc2.close()
+
+            payload = {
+                "work_experiences": [
+                    {
+                        "company": "StarTech",
+                        "role": "AI PM",
+                        "period": "2023 - 2026",
+                        "summary": "",
+                        "bullets": ["Built Workflow and RAG pipeline."],
+                    }
+                ],
+                "project_experiences": [],
+            }
+            res_broken = ar.verify_pdf_ats_text(broken_pdf, payload, expected_keywords=["Workflow", "RAG"])
+            self.assertFalse(res_broken["ok"])
+            self.assertIn("Workflow", res_broken["missing_keywords_in_pdf"])
+            self.assertIn("RAG", res_broken["missing_keywords_in_pdf"])
+
+    def test_cli_strict_ats_returns_exit_code_3_when_ats_check_fails(self):
+        import pymupdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_path = root / "tpl.docx"
+            inp_path = root / "exp.json"
+            out_docx = root / "out.docx"
+            out_pdf = root / "out.pdf"
+
+            doc = Document()
+            doc.add_paragraph("{{EXPERIENCE_BLOCK}}")
+            doc.save(str(tpl_path))
+            inp_path.write_text(json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False), encoding="utf-8")
+
+            # Create an empty PDF to simulate unextractable text layer
+            pdf = pymupdf.open()
+            pdf.new_page()
+            pdf.save(str(out_pdf))
+            pdf.close()
+
+            fake_proc = subprocess.CompletedProcess(args=["powershell"], returncode=0, stdout="PAGE_COUNT=1\n", stderr="")
+            with mock.patch.object(ar.subprocess, "run", return_value=fake_proc):
+                rc3 = ar.main([
+                    "--input", str(inp_path),
+                    "--template", str(tpl_path),
+                    "--output-docx", str(out_docx),
+                    "--output-pdf", str(out_pdf),
+                    "--max-pages", "2",
+                    "--strict-ats",
+                    "--json-result",
+                ])
+            self.assertEqual(rc3, 3)
+
+            # over_page (exit 2) takes precedence over strict-ats (exit 3)
+            fake_proc_over = subprocess.CompletedProcess(args=["powershell"], returncode=0, stdout="PAGE_COUNT=3\n", stderr="")
+            with mock.patch.object(ar.subprocess, "run", return_value=fake_proc_over):
+                rc2 = ar.main([
+                    "--input", str(inp_path),
+                    "--template", str(tpl_path),
+                    "--output-docx", str(out_docx),
+                    "--output-pdf", str(out_pdf),
+                    "--max-pages", "2",
+                    "--strict-ats",
+                    "--json-result",
+                ])
+            self.assertEqual(rc2, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1754 @@
+import csv
+import importlib.util
+import json
+import pathlib
+import re
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+ROOT_PATH = pathlib.Path(__file__).resolve().parents[1]
+VIEWER_SCRIPT_PATH = ROOT_PATH / "scripts" / "job_viewer.py"
+FILTER_SCRIPT_PATH = ROOT_PATH.parent / "filter_jobs.py"
+
+
+def load_viewer_module():
+    sys.modules.setdefault("websocket", mock.Mock())
+    sys.modules.setdefault("requests", mock.Mock())
+    spec = importlib.util.spec_from_file_location("job_viewer", VIEWER_SCRIPT_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class JobViewerTests(unittest.TestCase):
+    def test_module_respects_project_scope_boundaries(self):
+        targets = [VIEWER_SCRIPT_PATH] + sorted((ROOT_PATH / "scripts" / "viewer").glob("*.py"))
+        for target in targets:
+            text = target.read_text(encoding="utf-8")
+            for forbidden in ("pdfplumber", "parse_resume", "score_resume", "openai", "0.0.0.0"):
+                self.assertNotIn(forbidden, text, f"{target.name} violated scope boundary: {forbidden}")
+
+    def test_scan_result_directory_missing_dir_returns_empty(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = pathlib.Path(tmp) / "does_not_exist"
+            catalog = module.scan_result_directory(str(missing))
+
+        self.assertFalse(catalog["exists"])
+        self.assertEqual(catalog["jobs_files"], [])
+        self.assertEqual(catalog["details_files"], [])
+
+    def test_scan_and_load_dataset_prefers_full_detail_match_and_preserves_raw_fields(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jobs_payload = {
+                "keyword": "AI 产品经理",
+                "city": "深圳",
+                "filter_desc": ["薪资=20-50K", "学历=本科"],
+                "scraped_at": "2026-11-29T12:34:05",
+                "total": 2,
+                "jobs": [
+                    {
+                        "job_id": "id1",
+                        "title": "AI产品经理",
+                        "salary": "30-60K·16薪",
+                        "salary_source": "api",
+                        "location": "深圳·南山区·科技园",
+                        "tags": "5-10年 | 本科",
+                        "boss_name": "大疆创新",
+                        "boss_active_status": "在线",
+                        "company_scale": "10000人以上",
+                        "is_new": True,
+                    },
+                    {
+                        "job_id": "id2",
+                        "title": "高级AI产品经理",
+                        "salary": "30-50K",
+                        "salary_source": "api",
+                        "location": "深圳·宝安区·西乡",
+                        "tags": "5-10年 | 本科",
+                        "boss_name": "明途知产",
+                        "company_scale": "100-499人",
+                        "is_new": False,
+                    },
+                ],
+            }
+            partial_details = [{"job_id": "id1", "jd": "部分详情"}]
+            all_details = [
+                {"job_id": "id1", "title": "AI产品经理", "jd": "完整JD-1", "skill_tags": ["LLM"]},
+                {"job_id": "id2", "title": "高级AI产品经理", "jd": "完整JD-2", "skill_tags": ["Agent"]},
+            ]
+            (root / "boss_jobs_20261129_1232.json").write_text(
+                json.dumps(jobs_payload, ensure_ascii=False), encoding="utf-8"
+            )
+            (root / "boss_details_20261129_1234.json").write_text(
+                json.dumps(partial_details, ensure_ascii=False), encoding="utf-8"
+            )
+            (root / "boss_details_20261129_1232_all.json").write_text(
+                json.dumps(all_details, ensure_ascii=False), encoding="utf-8"
+            )
+            # 损坏 JSON 不应弄崩目录扫描
+            (root / "boss_jobs_broken.json").write_text("{broken", encoding="utf-8")
+
+            catalog = module.scan_result_directory(str(root))
+            self.assertEqual(len(catalog["jobs_files"]), 1)
+            self.assertEqual(
+                catalog["jobs_files"][0]["suggested_details"],
+                "boss_details_20261129_1232_all.json",
+            )
+
+            dataset = module.load_dataset(str(root))
+            self.assertEqual(dataset["jobs_file"], "boss_jobs_20261129_1232.json")
+            self.assertEqual(dataset["details_file"], "boss_details_20261129_1232_all.json")
+            self.assertEqual(len(dataset["jobs"]), 2)
+            self.assertEqual(len(dataset["details"]), 2)
+            self.assertEqual(dataset["jobs"][0]["boss_name"], "大疆创新")
+            self.assertEqual(dataset["details"][1]["jd"], "完整JD-2")
+
+            no_detail = module.load_dataset(
+                str(root),
+                jobs_filename="boss_jobs_20261129_1232.json",
+                details_filename=module.NONE_DETAIL_SENTINEL,
+            )
+            self.assertEqual(no_detail["details_file"], "")
+            self.assertEqual(no_detail["details"], [])
+
+    def test_suggest_detail_file_falls_back_to_job_id_overlap(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "boss_jobs_20261129_1232.json").write_text(
+                json.dumps({"jobs": [{"job_id": "a"}, {"job_id": "b"}]}),
+                encoding="utf-8",
+            )
+            (root / "boss_details_20261129_1234.json").write_text(
+                json.dumps([{"job_id": "a", "jd": "jd-a"}, {"job_id": "b", "jd": "jd-b"}]),
+                encoding="utf-8",
+            )
+            (root / "boss_details_other.json").write_text(
+                json.dumps([{"job_id": "x", "jd": "jd-x"}]),
+                encoding="utf-8",
+            )
+
+            catalog = module.scan_result_directory(str(root))
+            self.assertEqual(
+                catalog["jobs_files"][0]["suggested_details"],
+                "boss_details_20261129_1234.json",
+            )
+
+    def test_resolve_safe_json_path_rejects_traversal_and_non_json(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "ok.json").write_text("[]", encoding="utf-8")
+            (root / "note.txt").write_text("hi", encoding="utf-8")
+
+            self.assertTrue(module.resolve_safe_json_path(str(root), "ok.json").endswith("ok.json"))
+            for bad in ("../secret.json", r"..\secret.json", "sub/a.json", "note.txt", "..", ""):
+                with self.assertRaises(ValueError):
+                    module.resolve_safe_json_path(str(root), bad)
+
+    def test_http_server_serves_html_catalog_and_data_and_blocks_traversal(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "boss_jobs_20261129_1232.json").write_text(
+                json.dumps({"keyword": "AI", "city": "深圳", "jobs": [{"job_id": "j1", "title": "AI PM"}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (root / "boss_details_20261129_1232.json").write_text(
+                json.dumps([{"job_id": "j1", "jd": "岗位正文"}], ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            try:
+                with urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+                    html = resp.read().decode("utf-8")
+                    self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                    self.assertIn("text/html", resp.headers.get("Content-Type", ""))
+                self.assertIn("BOSS 求职数据浏览器", html)
+                self.assertIn("detailModal", html)
+                self.assertIn('id="activeFilter"', html)
+                self.assertIn('id="signalFilter"', html)
+                self.assertIn('id="starFilter"', html)
+                self.assertIn('id="statusFilter"', html)
+                self.assertIn('id="diffFilter"', html)
+                self.assertIn('id="modePoolBtn"', html)
+                self.assertIn('id="generateRefreshBtn"', html)
+                self.assertIn('id="refreshCmdBanner"', html)
+                self.assertIn('id="exportCsvBtn"', html)
+                self.assertIn('id="noteModal"', html)
+                self.assertIn('id="modalStarBtn"', html)
+                self.assertIn('id="modalStatusSelect"', html)
+                self.assertIn("modalCompanyRow", html)
+                self.assertIn('id="activeFilterBtn"', html)
+                self.assertIn('id="activeFilterMenu"', html)
+                self.assertIn("活跃度：全部", html)
+                self.assertIn("signal_desc", html)
+                self.assertNotIn("onlyActiveCheck", html)
+                self.assertIn('<link rel="stylesheet" href="/static/styles/base.css"', html)
+                self.assertIn('<script type="module" src="/static/js/app.js"', html)
+
+                # 验证拆分后的静态 CSS / JS 资源均可正常经由 /static/ 读取
+                static_checks = [
+                    ("/static/styles/filters.css", "text/css", "filter-active"),
+                    ("/static/styles/modals.css", "text/css", "modal-company-name"),
+                    ("/static/js/csv.js", "application/javascript", "showSaveFilePicker"),
+                    ("/static/js/modal-detail.js", "application/javascript", "岗位有效性诊断"),
+                    ("/static/js/constants.js", "application/javascript", "3日内活跃"),
+                    ("/static/js/state.js", "application/javascript", "LOCAL_ANN_STORAGE_KEY"),
+                ]
+                for rel_url, expected_mime, marker in static_checks:
+                    with urlopen(f"http://127.0.0.1:{port}{rel_url}", timeout=5) as resp:
+                        body = resp.read().decode("utf-8")
+                        self.assertIn(expected_mime, resp.headers.get("Content-Type", ""))
+                        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                        self.assertIn(marker, body)
+
+                with urlopen(f"http://127.0.0.1:{port}/api/files", timeout=5) as resp:
+                    catalog = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(catalog["jobs_files"][0]["filename"], "boss_jobs_20261129_1232.json")
+
+                with urlopen(
+                    f"http://127.0.0.1:{port}/api/data?jobs=boss_jobs_20261129_1232.json",
+                    timeout=5,
+                ) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(data["details_file"], "boss_details_20261129_1232.json")
+                self.assertEqual(data["details"][0]["jd"], "岗位正文")
+                self.assertIn("j1", data["signals"])
+                self.assertEqual(data["jobs"][0]["title"], "AI PM")
+
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(f"http://127.0.0.1:{port}/api/data?jobs=../evil.json", timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+
+                with self.assertRaises(HTTPError) as ctx404:
+                    urlopen(f"http://127.0.0.1:{port}/api/data?jobs=missing.json", timeout=5)
+                self.assertEqual(ctx404.exception.code, 404)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_viewer_is_documented_and_packaged(self):
+        pyproject = (ROOT_PATH / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('boss-viewer = "scripts.job_viewer:main"', pyproject)
+
+
+class JobValiditySignalTests(unittest.TestCase):
+    @staticmethod
+    def _rich_jd(extra=""):
+        return (
+            "岗位职责：\n"
+            "1. 负责企业级 AI Agent 与 RAG 知识库产品规划及 PRD 设计。\n"
+            "2. 深入客户场景拆解工作流与 Prompt 评测指标，推动 LLM 能力落地。\n"
+            "3. 跟进 DAU、转化率与 ROI 指标，协同研发与算法持续迭代。\n"
+            "任职要求：\n"
+            "1. 本科及以上学历，具备 B端 SaaS 或大模型产品交付经验。\n"
+            "2. 熟悉 Python、API 与 SQL 数据分析，能独立完成 MVP 验证。\n"
+            + ("3. 有良好跨团队沟通能力与商业化落地意识，持续推进产品演进，确保关键里程碑按时交付。\n" * 4)
+            + extra
+        )
+
+    def test_high_active_business_leader_and_balanced_startup_score_tier_a(self):
+        module = load_viewer_module()
+        rich_jd = self._rich_jd()
+        jobs = [
+            {
+                "job_id": "bigtech_1",
+                "title": "AI产品经理(J19661)",
+                "salary": "30-45K·15薪",
+                "salary_source": "api",
+                "location": "深圳·南山区·科技园",
+                "boss_name": "大厂科技",
+                "boss_title": "AI负责人",
+                "company_scale": "10000人以上",
+                "company_stage": "已上市",
+                "company_industry": "互联网",
+                "skills": "AI产品 | RAG",
+                "welfare": "五险一金 | 年终奖",
+                "is_new": True,
+            },
+            {
+                "job_id": "startup_1",
+                "title": "高级AI产品经理",
+                "salary": "28-42K·14薪",
+                "salary_source": "api",
+                "location": "深圳·南山区·后海",
+                "boss_name": "新锐智创",
+                "boss_title": "AIGC产品&工程部长",
+                "company_scale": "100-499人",
+                "company_stage": "B轮",
+                "company_industry": "人工智能",
+                "skills": "LLM | Agent",
+                "welfare": "五险一金 | 股票期权",
+                "is_new": True,
+            },
+        ]
+        details = [
+            {"job_id": "bigtech_1", "boss_active_status": "刚刚活跃", "jd": rich_jd},
+            {"job_id": "startup_1", "boss_active_status": "刚刚活跃", "jd": rich_jd + "4. 深入工业质检场景。"},
+        ]
+        # 同公司不计重复；这里让两家公司 JD 保持差异以测均衡评分
+        details[1]["jd"] = (
+            "岗位职责：\n"
+            "1. 主导新锐智创多模态 Agent 平台从 0 到 1 建设与商业化。\n"
+            "2. 对接海外客户工作流需求，定义评测体系与知识库架构。\n"
+            "3. 管理中台研发节奏，优化端到端转化与留存指标。\n"
+            "任职要求：\n"
+            "1. 熟悉大模型 SFT、RAG 与 MCP 工具调用协议。\n"
+            "2. 具备创业团队自驱力与独立 PRD 交付能力，熟悉 API 与 SQL。\n"
+            + ("3. 有软硬件结合或跨境电商 AIoT 落地经验者优先，能够快速完成原型与客户验证。\n" * 4)
+        )
+
+        signals = module.evaluate_dataset_signals(jobs, details)
+        self.assertEqual(signals["bigtech_1"]["tier"], "A")
+        self.assertEqual(signals["startup_1"]["tier"], "A")
+        self.assertGreaterEqual(signals["bigtech_1"]["score"], 78)
+        self.assertGreaterEqual(signals["startup_1"]["score"], 78)
+        # 大厂与初创高活跃业务直招均衡，差距不超过 5 分
+        self.assertLessEqual(abs(signals["bigtech_1"]["score"] - signals["startup_1"]["score"]), 5)
+
+    def test_executive_title_with_zombie_activity_is_capped_and_halved(self):
+        module = load_viewer_module()
+        jobs = [
+            {
+                "job_id": "zombie_vp",
+                "title": "AI产品总监(A52418)",
+                "salary": "30-45K·15薪",
+                "salary_source": "api",
+                "location": "深圳·南山区·粤海",
+                "boss_name": "某智能科技",
+                "boss_title": "技术VP",
+                "company_scale": "500-999人",
+                "company_stage": "C轮",
+                "company_industry": "智能硬件",
+                "skills": "AI产品",
+                "welfare": "五险一金",
+            }
+        ]
+        details = [{"job_id": "zombie_vp", "boss_active_status": "2月内活跃", "jd": self._rich_jd()}]
+
+        signals = module.evaluate_dataset_signals(jobs, details)
+        sig = signals["zombie_vp"]
+        self.assertIn("ZOMBIE_ACTIVE", sig["flags"])
+        self.assertLessEqual(sig["score"], 45)
+        self.assertIn(sig["tier"], ("C", "D"))
+        # 招聘负责人 title 加分折半后不可能拿满 25
+        self.assertLessEqual(sig["subscores"]["authority"], 20)
+
+    def test_agency_outsource_detection_caps_at_55_and_avoids_false_positives(self):
+        module = load_viewer_module()
+        jobs = [
+            {
+                "job_id": "out_1",
+                "title": "高级AI产品经理",
+                "salary": "25-35K",
+                "salary_source": "api",
+                "location": "深圳·福田区·车公庙",
+                "boss_name": "某科技",
+                "boss_title": "HR",
+                "company_scale": "100-499人",
+                "company_stage": "未融资",
+                "company_industry": "互联网",
+            },
+            {
+                "job_id": "l2_hunter",
+                "title": "大模型产品经理",
+                "salary": "30-40K",
+                "salary_source": "api",
+                "location": "深圳·南山区·科技园",
+                "boss_name": "某猎企",
+                "boss_title": "招聘顾问",
+                "company_scale": "100-499人",
+                "company_stage": "不需要融资",
+                "company_industry": "互联网",
+                "goldHunter": 1,
+            },
+            {
+                "job_id": "safe_1",
+                "title": "AI产品经理（model与product方向）",
+                "salary": "25-35K·14薪",
+                "salary_source": "api",
+                "location": "深圳·南山区·科技园",
+                "boss_name": "正规直招公司",
+                "boss_title": "HRBP",
+                "company_scale": "1000-9999人",
+                "company_stage": "已上市",
+                "company_industry": "互联网",
+                "skills": "LLM | Agent",
+                "welfare": "五险一金",
+            },
+        ]
+        details = [
+            {
+                "job_id": "out_1",
+                "boss_active_status": "刚刚活跃",
+                "jd": self._rich_jd("该项目为银行甲方驻场外包岗位。\n"),
+            },
+            {
+                "job_id": "l2_hunter",
+                "boss_active_status": "刚刚活跃",
+                "jd": self._rich_jd("工作地点以甲方沟通为准。\n"),
+            },
+            {
+                "job_id": "safe_1",
+                "boss_active_status": "刚刚活跃",
+                "jd": self._rich_jd("职责补充：负责技术储备规划，非外包岗位，仅需偶尔管理外包团队交付验收。\n"),
+            },
+        ]
+        # 构造不同公司的 JD 内容避免互相触发跨公司查重
+        details[1]["jd"] = details[1]["jd"].replace("企业级 AI Agent 与 RAG 知识库", "金融领域风控大模型与工作台")
+        details[2]["jd"] = (
+            "岗位职责：\n"
+            "1. 主导正规直招公司自研 model 与 product 平台设计。\n"
+            "2. 完善核心业务技术储备与多模态能力，非外包自研编制。\n"
+            "3. 偶尔协调并管理外包团队的 UI 外采验收交付，跟踪 ROI 与 DAU。\n"
+            "任职要求：\n"
+            "1. 本科及以上学历，熟悉 LLM、RAG、Agent 与 Prompt 工程。\n"
+            "2. 具备 Python 与 SQL 能力，能推进 SaaS 商业化落地。\n"
+            + ("3. 追求极致用户体验，持续优化产品指标与系统稳定性。\n" * 4)
+        )
+
+        signals = module.evaluate_dataset_signals(jobs, details)
+        self.assertIn("AGENCY_OUTSOURCE", signals["out_1"]["flags"])
+        self.assertLessEqual(signals["out_1"]["score"], 55)
+        self.assertIn("AGENCY_OUTSOURCE", signals["l2_hunter"]["flags"])
+        self.assertLessEqual(signals["l2_hunter"]["score"], 55)
+
+        self.assertNotIn("AGENCY_OUTSOURCE", signals["safe_1"]["flags"])
+        self.assertEqual(signals["safe_1"]["tier"], "A")
+
+    def test_cross_company_duplicate_jd_flagged_while_same_company_ignored(self):
+        module = load_viewer_module()
+        shared_jd = self._rich_jd("补充：负责中后台履约系统与智能客服模块迭代。\n")
+        jobs = [
+            {
+                "job_id": "c1",
+                "title": "中后台履约产品",
+                "salary": "25-35K",
+                "salary_source": "api",
+                "location": "深圳·南山区·科技园",
+                "boss_name": "公司甲",
+                "encrypt_brand_id": "brandA",
+                "boss_title": "HRBP",
+                "company_scale": "100-499人",
+                "company_stage": "A轮",
+                "company_industry": "电子商务",
+            },
+            {
+                "job_id": "c2",
+                "title": "中后台履约产品",
+                "salary": "25-35K",
+                "salary_source": "api",
+                "location": "深圳·南山区·科技园",
+                "boss_name": "公司乙",
+                "encrypt_brand_id": "brandB",
+                "boss_title": "HRBP",
+                "company_scale": "100-499人",
+                "company_stage": "A轮",
+                "company_industry": "电子商务",
+            },
+            {
+                "job_id": "c3_same",
+                "title": "中后台履约产品（二部）",
+                "salary": "25-35K",
+                "salary_source": "api",
+                "location": "深圳·南山区·科技园",
+                "boss_name": "公司甲",
+                "encrypt_brand_id": "brandA",
+                "boss_title": "HRBP",
+                "company_scale": "100-499人",
+                "company_stage": "A轮",
+                "company_industry": "电子商务",
+            },
+        ]
+        details = [
+            {"job_id": "c1", "boss_active_status": "刚刚活跃", "jd": shared_jd},
+            {"job_id": "c2", "boss_active_status": "刚刚活跃", "jd": shared_jd},
+            {"job_id": "c3_same", "boss_active_status": "刚刚活跃", "jd": shared_jd},
+        ]
+
+        signals = module.evaluate_dataset_signals(jobs, details)
+        self.assertIn("CROSS_COMPANY_DUP", signals["c1"]["flags"])
+        self.assertLessEqual(signals["c1"]["score"], 55)
+        self.assertEqual(signals["c1"]["meta"]["duplicate_with"][0]["company"], "公司乙")
+        self.assertIn("CROSS_COMPANY_DUP", signals["c2"]["flags"])
+        # c3 与 c1 同公司不额外算与 c1 重复，仅会检出与 c2（不同公司）重复
+        dup_companies_c3 = {d["company"] for d in signals["c3_same"]["meta"]["duplicate_with"]}
+        self.assertNotIn("公司甲", dup_companies_c3)
+
+    def test_salary_span_and_months_layered_by_company_scale(self):
+        module = load_viewer_module()
+        jobs = [
+            {
+                "job_id": "big_wide",
+                "title": "AI产品",
+                "salary": "30-60K·16薪",
+                "salary_source": "api",
+                "company_scale": "10000人以上",
+                "company_stage": "已上市",
+            },
+            {
+                "job_id": "small_wide_24",
+                "title": "AI产品",
+                "salary": "25-50K·24薪",
+                "salary_source": "api",
+                "company_scale": "100-499人",
+                "company_stage": "B轮",
+            },
+        ]
+        signals = module.evaluate_dataset_signals(jobs, [])
+        self.assertGreater(signals["big_wide"]["subscores"]["salary"], signals["small_wide_24"]["subscores"]["salary"])
+        self.assertTrue(any("24 薪" in r for r in signals["small_wide_24"]["risks"]))
+
+    def test_history_span_30_days_triggers_long_hanging_flag(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            old_payload = {
+                "keyword": "AI",
+                "city": "深圳",
+                "jobs": [{"job_id": "h1", "title": "AI PM", "salary": "25-35K"}],
+            }
+            cur_payload = {
+                "keyword": "AI",
+                "city": "深圳",
+                "jobs": [{"job_id": "h1", "title": "AI PM", "salary": "25-35K"}],
+            }
+            (root / "boss_jobs_20261025_1000.json").write_text(json.dumps(old_payload), encoding="utf-8")
+            (root / "boss_jobs_20261129_1000.json").write_text(json.dumps(cur_payload), encoding="utf-8")
+
+            dataset = module.load_dataset(str(root), jobs_filename="boss_jobs_20261129_1000.json")
+            sig = dataset["signals"]["h1"]
+            self.assertIn("LONG_HANGING", sig["flags"])
+            self.assertLessEqual(sig["score"], 60)
+            self.assertEqual(sig["meta"]["history_runs"], 2)
+            self.assertGreaterEqual(sig["meta"]["history_span_days"], 30)
+
+    @unittest.skipUnless(FILTER_SCRIPT_PATH.is_file(), "workspace filter_jobs.py not present")
+    def test_filter_jobs_cli_shares_signal_engine_and_outputs_signal_columns(self):
+        spec = importlib.util.spec_from_file_location("filter_jobs", FILTER_SCRIPT_PATH)
+        filter_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(filter_mod)
+        viewer_mod = load_viewer_module()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jobs = [
+                {
+                    "job_id": "good1",
+                    "title": "AI产品经理(J1001)",
+                    "boss_name": "好公司",
+                    "boss_title": "AI负责人",
+                    "salary": "30-45K·15薪",
+                    "salary_source": "api",
+                    "location": "深圳·南山区·科技园",
+                    "company_scale": "1000-9999人",
+                    "company_stage": "已上市",
+                    "company_industry": "互联网",
+                    "skills": "LLM | Agent",
+                    "welfare": "五险一金",
+                    "is_new": True,
+                },
+                {
+                    "job_id": "bad1",
+                    "title": "AI产品经理",
+                    "boss_name": "僵尸公司",
+                    "boss_title": "HR",
+                    "salary": "25-35K",
+                    "salary_source": "api",
+                    "location": "深圳·南山区·科技园",
+                    "company_scale": "100-499人",
+                    "company_stage": "A轮",
+                    "company_industry": "互联网",
+                },
+            ]
+            details = [
+                {"job_id": "good1", "boss_active_status": "刚刚活跃", "jd": self._rich_jd()},
+                {
+                    "job_id": "bad1",
+                    "boss_active_status": "2月内活跃",
+                    "jd": "岗位职责：1. 负责常规产品优化。\n任职要求：1. 本科以上。",
+                },
+            ]
+            jobs_path = root / "boss_jobs_20261129_1200.json"
+            details_path = root / "boss_details_20261129_1200_all.json"
+            out_csv = root / "out.csv"
+            jobs_path.write_text(
+                json.dumps({"keyword": "AI", "city": "深圳", "jobs": jobs}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            details_path.write_text(json.dumps(details, ensure_ascii=False), encoding="utf-8")
+
+            rc = filter_mod.main([
+                "--jobs", str(jobs_path),
+                "--details", str(details_path),
+                "--min-tier", "B",
+                "--exclude-flags", "ZOMBIE_ACTIVE",
+                "--sort-by-signal",
+                "--out", str(out_csv),
+            ])
+            self.assertEqual(rc, 0)
+
+            with open(out_csv, encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["company"], "好公司")
+            expected = viewer_mod.evaluate_dataset_signals(jobs, details)["good1"]
+            self.assertEqual(rows[0]["signal_tier"], expected["tier"])
+            self.assertEqual(int(rows[0]["signal_score"]), expected["score"])
+
+
+class JobAnnotationsTests(unittest.TestCase):
+    @staticmethod
+    def _post_json(url, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = Request(
+            url,
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json; charset=utf-8"},
+        )
+        with urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def test_annotations_crud_merge_cleanup_isolation_and_cross_batch_inheritance(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            batch1 = root / "boss_jobs_20261129_1200.json"
+            batch2 = root / "boss_jobs_20261202_1200.json"
+            raw1 = json.dumps(
+                {"keyword": "AI", "city": "深圳", "jobs": [{"job_id": "job123", "title": "AI PM"}]},
+                ensure_ascii=False,
+            )
+            raw2 = json.dumps(
+                {"keyword": "AI", "city": "深圳", "jobs": [{"job_id": "job123", "title": "AI PM v2"}]},
+                ensure_ascii=False,
+            )
+            batch1.write_text(raw1, encoding="utf-8")
+            batch2.write_text(raw2, encoding="utf-8")
+
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            base_url = f"http://127.0.0.1:{port}"
+            try:
+                # 1. 局部更新 star -> status -> note，合并保留字段
+                code, res1 = self._post_json(f"{base_url}/api/annotations", {"key": "job123", "starred": True})
+                self.assertEqual(code, 200)
+                self.assertTrue(res1["item"]["starred"])
+                self.assertEqual(res1["item"]["status"], "待评估")
+
+                code, res2 = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "job123", "status": "待投递", "note": "已约内推\n周三面"},
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(res2["item"]["starred"])
+                self.assertEqual(res2["item"]["status"], "待投递")
+                self.assertEqual(res2["item"]["note"], "已约内推\n周三面")
+
+                # 2. scan_result_directory 必须忽略 job_annotations.json
+                self.assertTrue((root / module.ANNOTATIONS_FILENAME).is_file())
+                with urlopen(f"{base_url}/api/files", timeout=5) as resp:
+                    catalog = json.loads(resp.read().decode("utf-8"))
+                listed_names = {f["filename"] for f in catalog["jobs_files"] + catalog["details_files"]}
+                self.assertNotIn(module.ANNOTATIONS_FILENAME, listed_names)
+
+                # 3. 跨批次加载自动继承 annotations，且原始 JSON 文件不被污染
+                with urlopen(f"{base_url}/api/data?jobs=boss_jobs_20261202_1200.json", timeout=5) as resp:
+                    data2 = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(data2["annotations"]["job123"]["status"], "待投递")
+                self.assertTrue(data2["annotations"]["job123"]["starred"])
+                self.assertEqual(batch1.read_text(encoding="utf-8"), raw1)
+                self.assertEqual(batch2.read_text(encoding="utf-8"), raw2)
+
+                # 4. 非法输入返回 400
+                for bad_payload in (
+                    {"key": "", "starred": True},
+                    {"key": "job123", "starred": "yes"},
+                    {"key": "job123", "status": "已录用"},
+                    {"key": "job123", "note": "x" * 2001},
+                    {"key": "job123"},
+                ):
+                    with self.assertRaises(HTTPError) as ctx:
+                        self._post_json(f"{base_url}/api/annotations", bad_payload)
+                    self.assertEqual(ctx.exception.code, 400)
+
+                # 5. 恢复默认值自动从存储清理
+                code, cleared = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "job123", "starred": False, "status": "待评估", "note": ""},
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(cleared["removed"])
+
+                with urlopen(f"{base_url}/api/annotations", timeout=5) as resp:
+                    store = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(store["items"], {})
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+
+class JobPoolMergeAndDiffTests(unittest.TestCase):
+    @staticmethod
+    def _post_json(url, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = Request(
+            url,
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json; charset=utf-8"},
+        )
+        with urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def test_cross_keyword_pool_merge_diff_closed_refresh_and_no_false_missing(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            b1 = {
+                "keyword": "AI 产品经理",
+                "city": "深圳",
+                "jobs": [
+                    {
+                        "job_id": "j1",
+                        "title": "AI产品经理",
+                        "boss_name": "大厂A",
+                        "salary": "25-40K",
+                        "salary_source": "api",
+                        "location": "深圳·南山区·科技园",
+                        "lid": "old_lid",
+                        "security_id": "old_sec",
+                    },
+                    {
+                        "job_id": "j2",
+                        "title": "大模型产品",
+                        "boss_name": "初创B",
+                        "salary": "30-45K",
+                        "salary_source": "api",
+                        "location": "深圳·南山区·后海",
+                    },
+                ],
+            }
+            b2 = {
+                "keyword": "Agent 产品经理",
+                "city": "深圳",
+                "jobs": [
+                    {
+                        "job_id": "j1",
+                        "title": "AI产品经理",
+                        "boss_name": "大厂A",
+                        "salary": "30-50K",
+                        "salary_source": "api",
+                        "location": "深圳·南山区·科技园",
+                        "lid": "new_lid_noise",
+                        "security_id": "new_sec_noise",
+                    },
+                    {
+                        "job_id": "j3",
+                        "title": "Agent产品专家",
+                        "boss_name": "新公司C",
+                        "salary": "35-50K",
+                        "salary_source": "api",
+                        "location": "深圳·福田区·车公庙",
+                    },
+                ],
+            }
+            d_old = [
+                {"job_id": "j1", "boss_active_status": "3日内活跃", "jd": "旧版岗位描述正文，持续招聘中。"},
+                {"job_id": "j2", "boss_active_status": "刚刚活跃", "jd": "初创大模型产品正文。"},
+            ]
+            d_refresh = [
+                {
+                    "job_id": "j1",
+                    "boss_active_status": "刚刚活跃",
+                    "jd": "新版岗位描述正文，新增 Agent 方向要求。",
+                    "job_status": "open",
+                    "refreshed_at": "2026-12-02T17:00:00",
+                },
+                {
+                    "job_id": "j2",
+                    "boss_active_status": "3日内活跃",
+                    "jd": "",
+                    "job_status": "closed",
+                    "close_reason": "该职位已停止招聘",
+                    "refreshed_at": "2026-12-02T17:01:00",
+                },
+            ]
+            (root / "boss_jobs_20261129_1200.json").write_text(json.dumps(b1, ensure_ascii=False), encoding="utf-8")
+            (root / "boss_jobs_20261202_1200.json").write_text(json.dumps(b2, ensure_ascii=False), encoding="utf-8")
+            (root / "boss_details_20261129_1200.json").write_text(json.dumps(d_old, ensure_ascii=False), encoding="utf-8")
+            (root / "boss_details_refresh_20261202_1700.json").write_text(json.dumps(d_refresh, ensure_ascii=False), encoding="utf-8")
+
+            module.update_annotation(str(root), {"key": "j1", "starred": True, "note": "重点跟进"})
+
+            dataset = module.load_dataset(
+                str(root),
+                jobs_filename="boss_jobs_20261129_1200.json,boss_jobs_20261202_1200.json",
+            )
+            self.assertEqual(dataset["mode"], "pool")
+            self.assertEqual(len(dataset["jobs"]), 3)
+            self.assertEqual(dataset["missing_jobs"], [])
+            self.assertTrue(dataset["annotations"]["j1"]["starred"])
+
+            j1_job = next(j for j in dataset["jobs"] if j["job_id"] == "j1")
+            self.assertEqual(j1_job["salary"], "30-50K")
+
+            d1 = dataset["diff"]["j1"]
+            self.assertEqual(d1["change_type"], "UPDATED")
+            self.assertEqual(d1["latest_scraped_at"], "2026-12-02 17:00")
+            self.assertEqual(d1["latest_scraped_source"], "定点刷新")
+            changed_fields = {c["field"] for c in d1["changes"]}
+            self.assertIn("salary", changed_fields)
+            self.assertIn("boss_active_status", changed_fields)
+            self.assertIn("jd", changed_fields)
+            self.assertNotIn("lid", changed_fields)
+            self.assertNotIn("security_id", changed_fields)
+            self.assertEqual(d1["merge_meta"]["seen_count"], 2)
+            self.assertEqual(d1["merge_meta"]["source_keywords"], ["AI 产品经理", "Agent 产品经理"])
+
+            d2 = dataset["diff"]["j2"]
+            self.assertEqual(d2["change_type"], "CLOSED")
+            self.assertEqual(d2["close_reason"], "该职位已停止招聘")
+            self.assertEqual(d2["latest_scraped_at"], "2026-12-02 17:01")
+            self.assertEqual(d2["latest_scraped_source"], "定点刷新")
+
+            d3 = dataset["diff"]["j3"]
+            self.assertEqual(d3["change_type"], "ADDED")
+            self.assertEqual(d3["latest_scraped_at"], "2026-12-02 12:00")
+            self.assertEqual(d3["latest_scraped_source"], "列表批次")
+
+    def test_single_batch_same_condition_compare_detects_added_and_missing(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            old_b = {
+                "keyword": "AI",
+                "city": "深圳",
+                "filters": {"salary": "406"},
+                "jobs": [
+                    {"job_id": "keep1", "title": "保留岗", "boss_name": "A", "salary": "25-35K"},
+                    {"job_id": "gone1", "title": "下线岗", "boss_name": "B", "salary": "30-40K"},
+                ],
+            }
+            new_b = {
+                "keyword": "AI",
+                "city": "深圳",
+                "filters": {"salary": "406"},
+                "jobs": [
+                    {"job_id": "keep1", "title": "保留岗", "boss_name": "A", "salary": "30-45K"},
+                    {"job_id": "add1", "title": "新增岗", "boss_name": "C", "salary": "28-40K"},
+                ],
+            }
+            (root / "boss_jobs_20261129_1000.json").write_text(json.dumps(old_b, ensure_ascii=False), encoding="utf-8")
+            (root / "boss_jobs_20261202_1000.json").write_text(json.dumps(new_b, ensure_ascii=False), encoding="utf-8")
+            module.update_annotation(str(root), {"key": "gone1", "starred": True, "status": "待投递"})
+
+            dataset = module.load_dataset(str(root), jobs_filename="boss_jobs_20261202_1000.json")
+            self.assertEqual(dataset["mode"], "single")
+            self.assertEqual(dataset["compare_file"], "boss_jobs_20261129_1000.json")
+            self.assertEqual(dataset["diff"]["keep1"]["change_type"], "UPDATED")
+            self.assertEqual(dataset["diff"]["add1"]["change_type"], "ADDED")
+            self.assertEqual(len(dataset["missing_jobs"]), 1)
+            self.assertEqual(dataset["missing_jobs"][0]["job_id"], "gone1")
+            self.assertTrue(dataset["missing_jobs"][0]["starred"])
+
+    def test_http_pool_traversal_blocked_and_refresh_targets_api(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "boss_jobs_20261202_1000.json").write_text(
+                json.dumps({"keyword": "AI", "city": "深圳", "jobs": [{"job_id": "j1", "title": "PM", "job_link": "https://www.zhipin.com/job_detail/abc.html"}]}),
+                encoding="utf-8",
+            )
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            base_url = f"http://127.0.0.1:{port}"
+            try:
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(f"{base_url}/api/data?jobs=boss_jobs_20261202_1000.json,../evil.json", timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+
+                code, resp = self._post_json(
+                    f"{base_url}/api/refresh-targets",
+                    {
+                        "source_files": ["boss_jobs_20261202_1000.json"],
+                        "jobs": [{"job_id": "j1", "title": "PM", "salary": "30-45K", "job_link": "https://www.zhipin.com/job_detail/abc.html"}],
+                    },
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(resp["count"], 1)
+                self.assertIn("--refresh-details", resp["command"])
+                self.assertTrue((root / module.REFRESH_TARGETS_FILENAME).is_file())
+
+                with urlopen(f"{base_url}/api/files", timeout=5) as cat_resp:
+                    catalog = json.loads(cat_resp.read().decode("utf-8"))
+                names = {f["filename"] for f in catalog["jobs_files"] + catalog["details_files"]}
+                self.assertNotIn(module.REFRESH_TARGETS_FILENAME, names)
+
+                with self.assertRaises(HTTPError) as bad_empty:
+                    self._post_json(f"{base_url}/api/refresh-targets", {"jobs": []})
+                self.assertEqual(bad_empty.exception.code, 400)
+
+                with urlopen(f"{base_url}/api/data?jobs=boss_jobs_20261202_1000.json&mode=pool", timeout=5) as pool_resp:
+                    pool_payload = json.loads(pool_resp.read().decode("utf-8"))
+                self.assertEqual(pool_payload["mode"], "pool")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_pool_single_batch_override_and_v131_html_structure(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            batch = {
+                "keyword": "AI",
+                "city": "深圳",
+                "scraped_at": "2026-12-02T10:15:00",
+                "jobs": [
+                    {"job_id": "a1", "title": "普通岗", "boss_name": "公司A", "salary": "20-30K"},
+                    {"job_id": "a2", "title": "刷新岗", "boss_name": "公司B", "salary": "25-35K"},
+                ],
+            }
+            refresh = [
+                {
+                    "job_id": "a2",
+                    "boss_active_status": "刚刚活跃",
+                    "jd": "更新后的职责正文",
+                    "job_status": "open",
+                    "refreshed_at": "2026-12-02T17:35:47",
+                }
+            ]
+            (root / "boss_jobs_20261202_1015.json").write_text(json.dumps(batch, ensure_ascii=False), encoding="utf-8")
+            (root / "boss_details_refresh_20261202_1735.json").write_text(json.dumps(refresh, ensure_ascii=False), encoding="utf-8")
+
+            pool_one = module.load_dataset(str(root), jobs_filename="boss_jobs_20261202_1015.json", mode_override="pool")
+            self.assertEqual(pool_one["mode"], "pool")
+            self.assertEqual(pool_one["diff"]["a1"]["change_type"], "UNCHANGED")
+            self.assertEqual(pool_one["diff"]["a1"]["latest_scraped_at"], "2026-12-02 10:15")
+            self.assertEqual(pool_one["diff"]["a1"]["latest_scraped_source"], "列表批次")
+            self.assertEqual(pool_one["diff"]["a2"]["latest_scraped_at"], "2026-12-02 17:35")
+            self.assertEqual(pool_one["diff"]["a2"]["latest_scraped_source"], "定点刷新")
+
+            single = module.load_dataset(str(root), jobs_filename="boss_jobs_20261202_1015.json")
+            self.assertEqual(single["mode"], "single")
+            self.assertEqual(single["diff"]["a2"]["latest_scraped_at"], "2026-12-02 17:35")
+            self.assertEqual(single["diff"]["a2"]["latest_scraped_source"], "定点刷新")
+
+        html = module.HTML_PAGE
+        for marker in (
+            'id="poolEditBtn"',
+            'id="poolCancelBtn"',
+            'id="poolApplyBtn"',
+            'id="districtFilterBox"',
+            'id="districtFilterBtn"',
+            'id="districtFilterMenu"',
+            'value="scraped_desc"',
+            "抓取时间",
+            "变更状态",
+            "变更状态 / 抓取时间",
+            "col-sticky-star",
+            "col-sticky-status",
+            "col-sticky-note",
+            "diff-scraped-cell",
+        ):
+            self.assertIn(marker, html)
+        self.assertNotIn('id="onlyNewCheck"', html)
+        self.assertNotIn("badge-new", html)
+
+    def test_modal_job_id_display_and_copy_button(self):
+        module = load_viewer_module()
+        html = module.HTML_PAGE
+        for marker in (
+            'id="copyJobIdBtn"',
+            "job-id-pill",
+            "复制 job_id",
+            "已复制 job_id：",
+        ):
+            self.assertIn(marker, html)
+
+    def test_ignored_process_status_persistence_and_ui_markers(self):
+        module = load_viewer_module()
+        self.assertIn("不考虑", module.PROCESS_STATUS_VALUES)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            batch = root / "boss_jobs_20261203_1000.json"
+            batch.write_text(
+                json.dumps({"keyword": "AI", "city": "深圳", "jobs": [{"job_id": "ign1", "title": "AI PM"}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                code, res = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "ign1", "status": "不考虑"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(res["item"]["status"], "不考虑")
+
+                with urlopen(f"{base_url}/api/annotations", timeout=5) as resp:
+                    stored = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(stored["items"]["ign1"]["status"], "不考虑")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        html = module.HTML_PAGE
+        for marker in (
+            'value="不考虑"',
+            'value="__exclude_ignored__"',
+            "status-ignored",
+        ):
+            self.assertIn(marker, html)
+
+    def test_jd_box_full_width_and_collapsible_filter_panel_markers(self):
+        module = load_viewer_module()
+        html = module.HTML_PAGE
+        self.assertIn("width: 100%;", html)
+        self.assertNotIn("max-width: 74ch", html)
+        for marker in (
+            'id="filterPanel"',
+            'id="toggleFilterPanelBtn"',
+            "filter-panel.collapsed",
+            "filter-is-modified",
+            "收起筛选 ▴",
+            "展开筛选 ▾",
+            "#detailModal",
+            "height: 100vh;",
+            "max-height: 100vh;",
+            "padding: 0 20px;",
+        ):
+            self.assertIn(marker, html)
+
+    def test_scan_output_directory_selects_latest_version_and_skips_empty_dirs(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = pathlib.Path(tmp) / "04_outputs"
+            out_root.mkdir()
+
+            # 1. Empty folder (no pdf/docx) should be ignored
+            empty_dir = out_root / "20261204_NoDoc_aaaa1111"
+            empty_dir.mkdir()
+            (empty_dir / "boss_greeting.txt").write_text("hi", encoding="utf-8")
+
+            # 2. Older version with pdf
+            old_dir = out_root / "20261203_TCL数字_AI平台产品经理_d04ccb5a"
+            old_dir.mkdir()
+            (old_dir / "jd_snapshot.json").write_text(
+                json.dumps({"job_id": "d04ccb5a6b20e4c8"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (old_dir / "resume_v1.pdf").write_bytes(b"%PDF-1.4 old")
+
+            # 3. Newer version with pdf + greeting + analysis
+            new_dir = out_root / "20261204_TCL数字_AI平台产品经理_d04ccb5a"
+            new_dir.mkdir()
+            (new_dir / "jd_snapshot.json").write_text(
+                json.dumps({"job_id": "d04ccb5a6b20e4c8"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (new_dir / "resume_v2.pdf").write_bytes(b"%PDF-1.4 new")
+            (new_dir / "boss_greeting.txt").write_text("【风格 A】\n你好", encoding="utf-8")
+            (new_dir / "match_analysis.md").write_text("# 匹配报告", encoding="utf-8")
+
+            scanned = module.scan_output_directory(str(out_root))
+            self.assertTrue(scanned["exists"])
+            self.assertEqual(scanned["total_folders"], 2)
+            self.assertNotIn("aaaa1111", scanned["by_prefix8"])
+
+            rec = scanned["by_job_id"]["d04ccb5a6b20e4c8"]
+            self.assertEqual(rec["latest_dir_name"], "20261204_TCL数字_AI平台产品经理_d04ccb5a")
+            self.assertEqual(rec["count"], 2)
+            self.assertTrue(rec["has_greeting"])
+            self.assertTrue(rec["has_match_analysis"])
+            self.assertIs(scanned["by_prefix8"]["d04ccb5a"], rec)
+
+    def test_output_endpoints_open_folder_artifacts_and_path_traversal_guard(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            res_dir.mkdir()
+            (res_dir / "boss_jobs_20261204_1200.json").write_text(
+                json.dumps({"keyword": "AI", "city": "深圳", "jobs": [{"job_id": "d04ccb5a6b20e4c8", "title": "AI PM"}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            out_dir = root / "04_outputs"
+            job_out = out_dir / "20261204_TCL数字_AIPM_d04ccb5a"
+            job_out.mkdir(parents=True)
+            (job_out / "jd_snapshot.json").write_text(json.dumps({"job_id": "d04ccb5a6b20e4c8"}), encoding="utf-8")
+            (job_out / "简历.pdf").write_bytes(b"%PDF-1.4")
+            (job_out / "boss_greeting.txt").write_text("【风格 A】\n开场白正文", encoding="utf-8")
+            (job_out / "match_analysis.md").write_text("# 分析报告\n内容", encoding="utf-8")
+
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(res_dir), output_dir=str(out_dir))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                with urlopen(f"{base_url}/api/files", timeout=5) as resp:
+                    catalog = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("output_folders", catalog)
+                self.assertIn("d04ccb5a6b20e4c8", catalog["output_folders"]["by_job_id"])
+
+                with urlopen(f"{base_url}/api/output-artifacts?job_id=d04ccb5a6b20e4c8", timeout=5) as resp:
+                    art = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(art["found"])
+                self.assertEqual(art["dir_name"], "20261204_TCL数字_AIPM_d04ccb5a")
+                self.assertIn("开场白正文", art["boss_greeting"])
+                self.assertIn("# 分析报告", art["match_analysis"])
+
+                with mock.patch.object(module.outputs, "open_local_folder") as mock_open:
+                    code, open_res = self._post_json(
+                        f"{base_url}/api/open-output-folder",
+                        {"job_id": "d04ccb5a6b20e4c8"},
+                    )
+                    self.assertEqual(code, 200)
+                    self.assertTrue(open_res["ok"])
+                    self.assertEqual(open_res["dir_name"], "20261204_TCL数字_AIPM_d04ccb5a")
+                    mock_open.assert_called_once()
+
+                # Path traversal must be blocked with 400
+                with self.assertRaises(HTTPError) as ctx:
+                    self._post_json(
+                        f"{base_url}/api/open-output-folder",
+                        {"dir_name": "../job-result"},
+                    )
+                self.assertEqual(ctx.exception.code, 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_v24_ui_markers_resume_column_filter_modal_layout_and_tabs(self):
+        module = load_viewer_module()
+        html = module.HTML_PAGE
+        self.assertNotIn("innerHTML", html)
+        for marker in (
+            'id="resumeFilter"',
+            'value="generated"',
+            'id="modalOutputFolderBtn"',
+            'id="modalTabs"',
+            'id="modalTabJd"',
+            'id="modalTabGreeting"',
+            'id="modalTabAnalysis"',
+            "modal-summary-row",
+            "width: calc(10em + 20px);",
+            "已生成简历",
+            "简历文件",
+            "打开简历文件夹",
+        ):
+            self.assertIn(marker, html)
+
+        # Verify modal button order: copyJobIdBtn & copyJdBtn before modalCloseBtn,
+        # and summary row (modalCompanyRow) placed below title row
+        idx_copy_id = html.index('id="copyJobIdBtn"')
+        idx_copy_jd = html.index('id="copyJdBtn"')
+        idx_close = html.index('id="modalCloseBtn"')
+        self.assertLess(idx_copy_id, idx_copy_jd)
+        self.assertLess(idx_copy_jd, idx_close)
+        self.assertLess(idx_close, html.index('id="modalCompanyRow"'))
+
+        # Verify modalOutputFolderBtn before modalStarBtn
+        idx_out_btn = html.index('id="modalOutputFolderBtn"')
+        idx_star_btn = html.index('id="modalStarBtn"')
+        self.assertLess(idx_out_btn, idx_star_btn)
+
+        # Verify darker grey filter-panel, multi-select scale/exp/degree/active,
+        # quick-jump tabs order, and JD tab section order
+        self.assertIn("rgba(226, 232, 240, 0.95)", html)
+        for mf_marker in (
+            'id="scaleFilterBox"',
+            'id="scaleFilterBtn"',
+            'id="expFilterBox"',
+            'id="expFilterBtn"',
+            'id="degreeFilterBox"',
+            'id="degreeFilterBtn"',
+            'id="activeFilterBtn"',
+            'id="activeFilterList"',
+            "筛选活跃度（按原始值多选）",
+        ):
+            self.assertIn(mf_marker, html)
+        idx_tab_jd = html.index('id="modalTabJd"')
+        idx_jump_sig = html.index('id="modalJumpSignal"')
+        idx_jump_note = html.index('id="modalJumpNote"')
+        idx_tab_greet = html.index('id="modalTabGreeting"')
+        idx_tab_analysis = html.index('id="modalTabAnalysis"')
+        self.assertLess(idx_tab_jd, idx_jump_sig)
+        self.assertLess(idx_jump_sig, idx_jump_note)
+        self.assertLess(idx_jump_note, idx_tab_greet)
+        self.assertLess(idx_tab_greet, idx_tab_analysis)
+
+        fn_start = html.index("function renderModalJdBody(row)")
+        fn_body = html[fn_start : html.index("function renderModalNoteCardContent(container, row)", fn_start)]
+        idx_jd_sec = fn_body.index('"modalJdSection"')
+        idx_welfare = fn_body.index("福利待遇（welfare）")
+        idx_sig_sec = fn_body.index('"modalSignalCard"')
+        idx_diff_sec = fn_body.index('"modalDiffCard"')
+        idx_note_sec = fn_body.index('"modalNoteCard"')
+        idx_raw_sec = fn_body.index("查看全部原始字段")
+        self.assertLess(idx_jd_sec, idx_welfare)
+        self.assertLess(idx_welfare, idx_sig_sec)
+        self.assertLess(idx_sig_sec, idx_diff_sec)
+        self.assertLess(idx_diff_sec, idx_note_sec)
+        self.assertLess(idx_note_sec, idx_raw_sec)
+
+    def test_match_explorer_window_priorities(self):
+        module = load_viewer_module()
+        folder = r"D:\resume_studio\04_outputs\20261204_TCL数字_AI平台产品经理_d04ccb5a"
+
+        # 1. New Explorer window matching folder name wins over existing same-title window
+        before = [(101, "20261204_TCL数字_AI平台产品经理_d04ccb5a - 文件资源管理器")]
+        current = [
+            (101, "20261204_TCL数字_AI平台产品经理_d04ccb5a - 文件资源管理器"),
+            (202, "20261204_TCL数字_AI平台产品经理_d04ccb5a"),
+        ]
+        self.assertEqual(module._match_explorer_window(folder, before, current), 202)
+
+        # 2. Existing window whose title changed to target folder (Win11 tab reuse)
+        before_tab = [(101, "下载")]
+        current_tab = [(101, "20261204_TCL数字_AI平台产品经理_d04ccb5a")]
+        self.assertEqual(module._match_explorer_window(folder, before_tab, current_tab), 101)
+
+        # 3. Existing same-title window only matches when allow_existing_same_title=True
+        self.assertIsNone(module._match_explorer_window(folder, before, before))
+        self.assertEqual(
+            module._match_explorer_window(folder, before, before, allow_existing_same_title=True),
+            101,
+        )
+
+        # 4. Unmatched new window fallback only matches when allow_any_new=True
+        other_current = before + [(303, "文件资源管理器")]
+        self.assertIsNone(module._match_explorer_window(folder, before, other_current))
+        self.assertEqual(
+            module._match_explorer_window(folder, before, other_current, allow_any_new=True),
+            303,
+        )
+
+    def test_bring_hwnd_to_foreground_win_restores_and_detaches(self):
+        module = load_viewer_module()
+        user32 = mock.MagicMock()
+        kernel32 = mock.MagicMock()
+        user32.IsIconic.return_value = True
+        user32.GetForegroundWindow.return_value = 999
+        user32.GetWindowThreadProcessId.side_effect = [111, 222]
+        user32.AttachThreadInput.return_value = True
+        kernel32.GetCurrentThreadId.return_value = 333
+
+        ok = module._bring_hwnd_to_foreground_win(555, user32=user32, kernel32=kernel32)
+        self.assertTrue(ok)
+        user32.AllowSetForegroundWindow.assert_called_once_with(0xFFFFFFFF)
+        user32.ShowWindow.assert_called_once_with(555, 9)  # SW_RESTORE
+        self.assertEqual(user32.SetWindowPos.call_count, 2)
+        user32.BringWindowToTop.assert_called_once_with(555)
+        user32.SetForegroundWindow.assert_called_once_with(555)
+        user32.SwitchToThisWindow.assert_called_once_with(555, True)
+        # Attached (333, 111) & (333, 222) and detached both in finally
+        self.assertEqual(
+            user32.AttachThreadInput.call_args_list,
+            [
+                mock.call(333, 111, True),
+                mock.call(333, 222, True),
+                mock.call(333, 111, False),
+                mock.call(333, 222, False),
+            ],
+        )
+
+    def test_open_local_folder_windows_spawns_promoter_thread(self):
+        module = load_viewer_module()
+        fake_thread = mock.MagicMock()
+        fake_user32 = mock.MagicMock()
+        fake_kernel32 = mock.MagicMock()
+        fake_cb = mock.MagicMock()
+
+        with (
+            mock.patch.object(module.outputs.sys, "platform", "win32"),
+            mock.patch.object(module.outputs.os, "startfile", create=True) as mock_startfile,
+            mock.patch.object(
+                module.outputs,
+                "_load_win32_foreground_apis",
+                return_value=(fake_user32, fake_kernel32, fake_cb),
+            ),
+            mock.patch.object(
+                module.outputs,
+                "_list_explorer_windows_win",
+                return_value=[(10, "旧窗口")],
+            ),
+            mock.patch.object(module.outputs.threading, "Thread", return_value=fake_thread) as mock_thread,
+        ):
+            module.open_local_folder(r"D:\tmp\out_dir")
+
+        mock_startfile.assert_called_once_with(r"D:\tmp\out_dir")
+        mock_thread.assert_called_once_with(
+            target=module._promote_explorer_window_win,
+            args=(r"D:\tmp\out_dir", [(10, "旧窗口")]),
+            daemon=True,
+        )
+        fake_thread.start.assert_called_once_with()
+
+
+class JobV25UxEnhancementsTests(unittest.TestCase):
+    @staticmethod
+    def _post_json(url, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = Request(
+            url,
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json; charset=utf-8"},
+        )
+        with urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def test_priority_persistence_and_batch_status_update_api(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            batch = root / "boss_jobs_20261207_1200.json"
+            batch.write_text(
+                json.dumps(
+                    {
+                        "keyword": "AI",
+                        "city": "深圳",
+                        "jobs": [
+                            {"job_id": "j1", "title": "AI PM 1"},
+                            {"job_id": "j2", "title": "AI PM 2"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            base_url = f"http://127.0.0.1:{port}"
+            try:
+                # 1. 设置 j1 标星+优先级 1、j2 优先级 2（int 归一化为 "2"）
+                code1, r1 = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "j1", "starred": True, "priority": "1", "note": "重点"},
+                )
+                self.assertEqual(code1, 200)
+                self.assertEqual(r1["item"]["priority"], "1")
+                self.assertFalse(r1["removed"])
+
+                code2, r2 = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "j2", "priority": 2},
+                )
+                self.assertEqual(code2, 200)
+                self.assertEqual(r2["item"]["priority"], "2")
+
+                # 2. 仅设 priority="3" 不会触发自动清理；全部恢复默认值才会清理
+                code3, r3 = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "j2", "priority": "3"},
+                )
+                self.assertEqual(code3, 200)
+                self.assertFalse(r3["removed"])
+
+                # 3. 批量修改处理状态保留原有 starred / priority / note
+                code_b, rb = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"keys": ["j1", "j2", "j1"], "status": "已投递"},
+                )
+                self.assertEqual(code_b, 200)
+                self.assertEqual(rb["updated_count"], 2)
+                self.assertEqual(rb["items"]["j1"]["status"], "已投递")
+                self.assertTrue(rb["items"]["j1"]["starred"])
+                self.assertEqual(rb["items"]["j1"]["priority"], "1")
+                self.assertEqual(rb["items"]["j1"]["note"], "重点")
+                self.assertEqual(rb["items"]["j2"]["status"], "已投递")
+                self.assertEqual(rb["items"]["j2"]["priority"], "3")
+
+                # 3b. 批量设置优先级（设值为 "1" 及清空 ""）且保留原有 starred / status / note
+                code_bp, rbp = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"keys": ["j1", "j2"], "priority": "1"},
+                )
+                self.assertEqual(code_bp, 200)
+                self.assertEqual(rbp["items"]["j1"]["priority"], "1")
+                self.assertEqual(rbp["items"]["j2"]["priority"], "1")
+                self.assertEqual(rbp["items"]["j1"]["status"], "已投递")
+                code_bp_clr, rbp_clr = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"keys": ["j2"], "priority": ""},
+                )
+                self.assertEqual(code_bp_clr, 200)
+                self.assertEqual(rbp_clr["items"]["j2"]["priority"], "")
+
+                # 4. 恢复默认态（含清空 priority）自动清理
+                code_reset, r_reset = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "j2", "priority": "", "status": "待评估"},
+                )
+                self.assertEqual(code_reset, 200)
+                self.assertTrue(r_reset["removed"])
+
+                # 5. 非法 priority 与非法 keys 返回 400
+                for bad in (
+                    {"key": "j1", "priority": "4"},
+                    {"key": "j1", "priority": "0"},
+                    {"key": "j1", "priority": True},
+                    {"keys": [], "status": "已投递"},
+                    {"keys": [""], "status": "已投递"},
+                    {"keys": ["j1"], "status": "不存在状态"},
+                ):
+                    with self.assertRaises(HTTPError) as ctx:
+                        self._post_json(f"{base_url}/api/annotations", bad)
+                    self.assertEqual(ctx.exception.code, 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_v25_ui_markers_batch_status_priority_header_swap_and_inline_skills(self):
+        module = load_viewer_module()
+        html = module.HTML_PAGE
+        self.assertNotIn("innerHTML", html)
+
+        # 1. 批量操作按钮顺序：设置优先级 -> 批量修改状态 -> 生成更新指令，且配套独立模态弹窗
+        idx_batch_prio_btn = html.index('id="batchPriorityBtn"')
+        idx_batch_btn = html.index('id="batchStatusBtn"')
+        idx_refresh_btn = html.index('id="generateRefreshBtn"')
+        self.assertLess(idx_batch_prio_btn, idx_batch_btn)
+        self.assertLess(idx_batch_btn, idx_refresh_btn)
+        self.assertIn(">设置优先级<", html)
+        self.assertNotIn('id="batchStatusSelect"', html)
+        for modal_marker in (
+            'id="batchPriorityModal"',
+            'id="batchPriorityCountText"',
+            'id="batchPriorityModalSelect"',
+            'id="batchPriorityConfirmBtn"',
+            '<option value="__unset__">请选择优先级</option>',
+            'id="batchStatusModal"',
+            'id="batchStatusCountText"',
+            'id="batchStatusModalSelect"',
+            'id="batchStatusConfirmBtn"',
+            '<option value="">请选择状态</option>',
+        ):
+            self.assertIn(modal_marker, html)
+
+        # 2. 筛选栏：有效性改为 ABCD 多选框，优先级筛选位于标星之后、状态之前
+        for sig_marker in (
+            'id="signalFilterBtn"',
+            'id="signalFilterMenu"',
+            'id="signalFilterList"',
+            'availableSignals: ["A", "B", "C", "D"]',
+            "selectedSignals",
+        ):
+            self.assertIn(sig_marker, html)
+        idx_star_f = html.index('id="starFilter"')
+        idx_prio_f = html.index('id="priorityFilter"')
+        idx_status_f = html.index('id="statusFilter"')
+        self.assertLess(idx_star_f, idx_prio_f)
+        self.assertLess(idx_prio_f, idx_status_f)
+
+        # 3. 表格右侧固定列顺序与偏移：star(348) -> priority(276) -> status(164) -> note(0)
+        self.assertIn("right: 348px;", html)
+        self.assertIn("right: 276px;", html)
+        idx_col_star = html.index('{ key: "star"')
+        idx_col_prio = html.index('{ key: "priority"')
+        idx_col_status = html.index('{ key: "process_status"')
+        idx_col_note = html.index('{ key: "note"')
+        self.assertLess(idx_col_star, idx_col_prio)
+        self.assertLess(idx_col_prio, idx_col_status)
+        self.assertLess(idx_col_status, idx_col_note)
+
+        # 详情弹窗工具栏顺序：标星 -> 优先级（文字内置于选项中，默认 优先级：--） -> 处理状态
+        idx_m_star = html.index('id="modalStarBtn"')
+        idx_m_prio = html.index('id="modalPrioritySelect"')
+        idx_m_status = html.index('id="modalStatusSelect"')
+        self.assertLess(idx_m_star, idx_m_prio)
+        self.assertLess(idx_m_prio, idx_m_status)
+        self.assertNotIn("modal-priority-wrap", html)
+        for prio_opt in (
+            '<option value="">优先级：--</option>',
+            '<option value="1">优先级：1</option>',
+            '<option value="2">优先级：2</option>',
+            '<option value="3">优先级：3</option>',
+        ):
+            self.assertIn(prio_opt, html)
+
+        # 4. 详情弹窗头部交换位置：modalCompanyRow -> modalMetaChips -> modalSalaryLine
+        idx_m_comp = html.index('id="modalCompanyRow"')
+        idx_m_chips = html.index('id="modalMetaChips"')
+        idx_m_sal = html.index('id="modalSalaryLine"')
+        self.assertLess(idx_m_comp, idx_m_chips)
+        self.assertLess(idx_m_chips, idx_m_sal)
+
+        # 5. JD 标题行后内联技能标签+悬停气泡，移除独立技能标签区块
+        fn_start = html.index("function renderModalJdBody(row)")
+        fn_body = html[fn_start : html.index("function renderModalNoteCardContent(container, row)", fn_start)]
+        self.assertIn("jd-heading-row", fn_body)
+        self.assertIn("jd-inline-skills-wrap", fn_body)
+        self.assertIn("jd-inline-skills-tooltip", fn_body)
+        self.assertNotIn("技能标签（skills / skill_tags）", fn_body)
+
+    def test_phase1_viewer_subpackage_facade_and_paths(self):
+        module = load_viewer_module()
+        expected_output_dir = str((ROOT_PATH.parent / "resume_studio" / "04_outputs").resolve())
+        self.assertEqual(pathlib.Path(module.DEFAULT_OUTPUT_DIR).resolve(), pathlib.Path(expected_output_dir))
+        for subname in ("constants", "outputs", "annotations", "signals", "dataset", "server"):
+            self.assertTrue(hasattr(module, subname), f"Facade missing subpackage module: {subname}")
+        self.assertIn("<!DOCTYPE html>", module.HTML_PAGE)
+
+    def test_phase2_static_serving_mime_types_and_traversal_blocking(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            try:
+                for page_path in ("/", "/index.html"):
+                    with urlopen(f"http://127.0.0.1:{port}{page_path}", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("text/html; charset=utf-8", resp.headers.get("Content-Type", ""))
+                        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                        html_text = resp.read().decode("utf-8")
+                        self.assertTrue(html_text.startswith("<!DOCTYPE html>"))
+                        self.assertNotIn("HTML_PAGE", html_text)
+
+                for rel in module.FRONTEND_CSS_FILES:
+                    with urlopen(f"http://127.0.0.1:{port}/static/{rel}", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("text/css; charset=utf-8", resp.headers.get("Content-Type", ""))
+                        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+                for rel in module.FRONTEND_JS_FILES:
+                    with urlopen(f"http://127.0.0.1:{port}/static/{rel}", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("application/javascript; charset=utf-8", resp.headers.get("Content-Type", ""))
+                        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+                for bad_path in (
+                    "/static/../server.py",
+                    "/static/%2e%2e/server.py",
+                    "/static/styles/../../constants.py",
+                    "/static/js/app.py",
+                    "/static/js/..",
+                    "/static/",
+                ):
+                    with self.assertRaises(HTTPError, msg=f"Should block {bad_path}") as ctx:
+                        urlopen(f"http://127.0.0.1:{port}{bad_path}", timeout=5)
+                    self.assertEqual(ctx.exception.code, 400)
+
+                with self.assertRaises(HTTPError) as ctx404:
+                    urlopen(f"http://127.0.0.1:{port}/static/js/does_not_exist.js", timeout=5)
+                self.assertEqual(ctx404.exception.code, 404)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_phase2_frontend_xss_guard_module_imports_and_thin_facade(self):
+        facade_path = ROOT_PATH / "scripts" / "job_viewer.py"
+        facade_text = facade_path.read_text(encoding="utf-8")
+        self.assertLessEqual(len(facade_text.splitlines()), 150)
+        self.assertNotIn("<style>", facade_text)
+        self.assertNotIn("<!DOCTYPE html>", facade_text)
+
+        web_dir = ROOT_PATH / "scripts" / "viewer" / "web"
+        js_dir = web_dir / "js"
+        exports_map = {}
+        imports_map = {}
+
+        for asset in web_dir.rglob("*"):
+            if asset.is_file() and asset.suffix in {".html", ".css", ".js"}:
+                content = asset.read_text(encoding="utf-8")
+                self.assertNotIn("innerHTML", content, f"innerHTML is strictly forbidden: {asset}")
+
+        for js_file in sorted(js_dir.glob("*.js")):
+            txt = js_file.read_text(encoding="utf-8")
+            exports_map[js_file.name] = set(
+                re.findall(r"^export\s+(?:const|let|async\s+function|function)\s+([A-Za-z0-9_]+)", txt, flags=re.M)
+            )
+            file_imports = []
+            for m in re.finditer(r'import\s*\{([^}]+)\}\s*from\s*"\.\/([^"]+)";', txt, flags=re.S):
+                names = [n.strip() for n in m.group(1).split(",") if n.strip()]
+                file_imports.append((m.group(2), names))
+            imports_map[js_file.name] = file_imports
+
+        for mod, deps in imports_map.items():
+            for target, names in deps:
+                self.assertIn(target, exports_map, f"{mod} imports missing file {target}")
+                for sym in names:
+                    self.assertIn(sym, exports_map[target], f"{mod} imports missing export {sym} from {target}")
+
+        pyproject = (ROOT_PATH / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn("scripts/viewer/web/**/*", pyproject)
+        pkg_sh = (ROOT_PATH / "scripts" / "package-skill.sh").read_text(encoding="utf-8")
+        self.assertIn("scripts/viewer", pkg_sh)
+        self.assertIn("scripts/viewer/web/index.html", pkg_sh)
+
+
+class JobDomainClassificationTests(unittest.TestCase):
+    def test_boss_14_categories_and_generic_industry_sink(self):
+        module = load_viewer_module()
+        samples = [
+            ({"job_id": "c1", "title": "AI产品经理", "company_industry": "智能硬件/消费电子"}, "智能硬件/AIoT"),
+            ({"job_id": "c2", "title": "AI产品经理", "company_industry": "新零售"}, "电商/消费/零售"),
+            ({"job_id": "c3", "title": "AI产品经理", "company_industry": "进出口贸易"}, "跨境/出海"),
+            ({"job_id": "c4", "title": "AI产品经理", "company_industry": "人力资源服务"}, "CRM/企服/SaaS"),
+            ({"job_id": "c5", "title": "AI产品经理", "company_industry": "即时配送"}, "ERP/供应链/物流"),
+            ({"job_id": "c6", "title": "AI产品经理", "company_industry": "广告营销"}, "广告/营销/增长"),
+            ({"job_id": "c7", "title": "AI产品经理", "company_industry": "证券/期货"}, "金融/风控/财税"),
+            ({"job_id": "c8", "title": "AI产品经理", "company_industry": "学前教育"}, "在线教育"),
+            ({"job_id": "c9", "title": "AI产品经理", "company_industry": "医疗器械"}, "医疗/大健康"),
+            ({"job_id": "c10", "title": "AI产品经理", "company_industry": "广播/影视"}, "社交/文娱/游戏"),
+            ({"job_id": "c11", "title": "AI产品经理", "company_industry": "新能源汽车"}, "汽车/智驾/出行"),
+            ({"job_id": "c12", "title": "AI产品经理", "company_industry": "电子/半导体/集成电路"}, "工业/制造/芯片"),
+            ({"job_id": "c13", "title": "AI产品经理", "company_industry": "光伏"}, "能源/化工/环保"),
+            ({"job_id": "c14", "title": "AI产品经理", "company_industry": "信息安全"}, "政务/安全/通信"),
+            ({"job_id": "c15", "title": "AI产品经理", "company_industry": "物业管理"}, "房产/建筑/物业"),
+            ({"job_id": "c16", "title": "AI产品经理", "company_industry": "美容美发"}, "本地生活/文旅/服务"),
+        ]
+        for job, expected in samples:
+            res = module.evaluate_job_domain(job)
+            self.assertIn(expected, res["tags"], f"Expected {expected} for {job['company_industry']}, got {res}")
+
+        # 泛类行业不给行业分：若无标题/JD 线索应返回空
+        for gen in ("互联网", "人工智能", "计算机软件", "计算机服务", "其他行业", "咨询", "其他专业服务"):
+            res = module.evaluate_job_domain({"job_id": "g", "title": "产品经理", "company_industry": gen})
+            self.assertEqual(res["tags"], [], f"Generic industry {gen} leaked tag: {res}")
+
+    def test_ascii_boundary_cjk_noise_mask_dual_vertical_and_raw_fallback(self):
+        module = load_viewer_module()
+
+        # 1. ASCII 边界邻接中文词准确识别
+        aigc = module.evaluate_job_domain(
+            {"job_id": "d1", "title": "ai产品经理", "company_industry": "其他行业"},
+            {"job_id": "d1", "jd": "岗位职责：负责集团AIGC中台产品规划与落地。"},
+        )
+        self.assertEqual(aigc["tags"], ["AIGC/多模态"])
+
+        # 2. 负向噪音掩码：机器学习/内容合规/HRBP 不误标为 在线教育/金融/企服
+        no_false = module.evaluate_job_domain(
+            {"job_id": "d2", "title": "AI产品经理", "boss_title": "HRBP", "company_industry": "互联网"},
+            {
+                "job_id": "d2",
+                "jd": "岗位职责：负责大模型内容合规审核，具备快速学习与机器学习知识，学习能力强。\n任职要求：有金融或医疗背景优先。",
+            },
+        )
+        self.assertNotIn("在线教育", no_false["tags"])
+        self.assertNotIn("金融/风控/财税", no_false["tags"])
+        self.assertNotIn("医疗/大健康", no_false["tags"])
+        self.assertNotIn("CRM/企服/SaaS", no_false["tags"])
+
+        # 3. 双垂类同时保留（SCRM + 在线教育）且最多 3 个标签
+        dual = module.evaluate_job_domain(
+            {"job_id": "d3", "title": "AI产品专家（SCRM方向）", "company_industry": "互联网"},
+            {"job_id": "d3", "jd": "岗位职责：负责在线教育SCRM系统的学员跟进与课程规划，搭建智能Agent工作流。"},
+        )
+        self.assertIn("CRM/企服/SaaS", dual["tags"])
+        self.assertIn("在线教育", dual["tags"])
+        self.assertLessEqual(len(dual["tags"]), 3)
+
+        # 4. 未收录的非泛类具象行业原样兜底
+        raw_fb = module.evaluate_job_domain(
+            {"job_id": "d4", "title": "通用产品经理", "company_industry": "航天测控测试新赛道"}
+        )
+        self.assertEqual(raw_fb["tags"], ["航天测控测试新赛道"])
+        self.assertEqual(raw_fb["items"][0]["tier"], "industry_raw")
+
+    def test_api_data_returns_domains_and_frontend_v27_markers(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jobs = [
+                {
+                    "job_id": "dom1",
+                    "title": "高级产品经理（AI幼教）",
+                    "boss_name": "数联天下",
+                    "company_industry": "互联网",
+                    "skills": "C端产品 | AI产品",
+                }
+            ]
+            details = [{"job_id": "dom1", "jd": "岗位职责：负责面向幼儿的AI互动课堂与教研工具设计。"}]
+            (root / "boss_jobs_20261207_1000.json").write_text(
+                json.dumps({"keyword": "AI", "city": "深圳", "jobs": jobs}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (root / "boss_details_20261207_1000.json").write_text(
+                json.dumps(details, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            try:
+                with urlopen(f"http://127.0.0.1:{port}/api/data?jobs=boss_jobs_20261207_1000.json", timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("domains", data)
+                self.assertIn("dom1", data["domains"])
+                self.assertEqual(data["domains"]["dom1"]["primary"], "在线教育")
+                self.assertIn("在线教育", data["domains"]["dom1"]["tags"])
+                self.assertEqual(data["jobs"][0]["company_industry"], "互联网")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        web_dir = ROOT_PATH / "scripts" / "viewer" / "web"
+        index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+        # domainFilterBox 位于 scaleFilterBox 后、expFilterBox 前
+        idx_scale = index_html.index('id="scaleFilterBox"')
+        idx_domain = index_html.index('id="domainFilterBox"')
+        idx_exp = index_html.index('id="expFilterBox"')
+        self.assertLess(idx_scale, idx_domain)
+        self.assertLess(idx_domain, idx_exp)
+        # modalDomainTags 位于 modalTitle 后、modal-header-actions 前
+        idx_mtitle = index_html.index('id="modalTitle"')
+        idx_mdom = index_html.index('id="modalDomainTags"')
+        idx_mact = index_html.index('class="modal-header-actions"')
+        self.assertLess(idx_mtitle, idx_mdom)
+        self.assertLess(idx_mdom, idx_mact)
+
+        table_js = (web_dir / "js" / "table.js").read_text(encoding="utf-8")
+        self.assertIn("domain-tags-row", table_js)
+        self.assertIn("createDomainTagElement", table_js)
+        csv_js = (web_dir / "js" / "csv.js").read_text(encoding="utf-8")
+        self.assertIn('"业务领域"', csv_js)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BOSS 求职数据浏览器 V1.3.1</title>
+  <link rel="stylesheet" href="/static/styles/base.css" />
+  <link rel="stylesheet" href="/static/styles/filters.css" />
+  <link rel="stylesheet" href="/static/styles/table.css" />
+  <link rel="stylesheet" href="/static/styles/modals.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <h1 class="brand-title">BOSS 求职数据浏览器</h1>
+          <span class="brand-version">V1.3.1 · 合并池交互与变更时间升级</span>
+          <div class="mode-switch" role="group" aria-label="数据源模式">
+            <button type="button" class="mode-btn active" id="modeSingleBtn">单批次</button>
+            <button type="button" class="mode-btn" id="modePoolBtn">多批次合并池</button>
+          </div>
+        </div>
+        <div class="dir-bar">
+          <span>数据目录</span>
+          <span class="dir-path" id="resultDirText" title="">加载中...</span>
+          <button type="button" class="btn btn-sm" id="refreshBtn">刷新目录</button>
+        </div>
+      </div>
+
+      <div class="dataset-controls" id="singleControls">
+        <div class="field-group">
+          <label class="field-label" for="jobsFileSelect">岗位列表文件（boss_jobs_*.json）</label>
+          <select id="jobsFileSelect"></select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="detailsFileSelect">岗位详情文件（boss_details_*.json）</label>
+          <select id="detailsFileSelect"></select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="compareFileSelect">变更对比基准批次</label>
+          <select id="compareFileSelect"></select>
+        </div>
+        <div class="field-group">
+          <span class="field-label">手动导入其他本地 JSON（可选）</span>
+          <div class="import-actions">
+            <label class="btn" for="importJobsInput">导入列表 JSON</label>
+            <input type="file" id="importJobsInput" accept=".json,application/json" hidden />
+            <label class="btn" for="importDetailsInput">导入详情 JSON</label>
+            <input type="file" id="importDetailsInput" accept=".json,application/json" hidden />
+          </div>
+        </div>
+      </div>
+
+      <div class="pool-picker" id="poolPickerPanel">
+        <div class="pool-picker-head">
+          <strong style="font-size:13px;">勾选要合并到总池子的列表批次（跨关键词 / 跨条件自动按 job_id 去重合并，最新覆盖旧版）</strong>
+          <div class="modal-toolbar-group">
+            <button type="button" class="btn btn-sm btn-primary" id="poolEditBtn">选择批次</button>
+            <div class="modal-toolbar-group" id="poolEditActions" style="display:none;">
+              <button type="button" class="btn btn-sm" id="poolSelectAllBtn">全选</button>
+              <button type="button" class="btn btn-sm" id="poolClearBtn">清空</button>
+              <button type="button" class="btn btn-sm" id="poolCancelBtn">取消</button>
+              <button type="button" class="btn btn-sm btn-primary" id="poolApplyBtn">确认合并 (0 批)</button>
+            </div>
+          </div>
+        </div>
+        <div class="pool-file-list" id="poolFileList"></div>
+      </div>
+
+      <div class="meta-strip" id="metaStrip"></div>
+    </header>
+
+    <section class="filter-panel" id="filterPanel" aria-label="筛选与排序">
+      <div class="filter-bar-row">
+      <div class="filter-grid" id="filterGrid">
+        <div class="search-box">
+          <input type="text" id="searchInput" placeholder="搜索岗位名称、公司、技能、福利或地点..." />
+        </div>
+        <label class="check-pill" id="searchJdPill">
+          <input type="checkbox" id="searchJdCheck" />
+          <span>同时搜 JD 正文</span>
+        </label>
+        <div class="multi-filter" id="districtFilterBox">
+          <button type="button" class="multi-filter-btn" id="districtFilterBtn" aria-haspopup="true" aria-expanded="false">区域：全部 ▾</button>
+          <div class="multi-filter-menu" id="districtFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选区域（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="districtSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="districtClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="districtFilterList"></div>
+          </div>
+        </div>
+        <select class="filter-select" id="minSalarySelect" aria-label="最低起薪快捷档位">
+          <option value="">起薪：全部</option>
+          <option value="15">起薪 ≥ 15K</option>
+          <option value="20">起薪 ≥ 20K</option>
+          <option value="25">起薪 ≥ 25K</option>
+          <option value="30">起薪 ≥ 30K</option>
+          <option value="40">起薪 ≥ 40K</option>
+        </select>
+        <input type="number" class="salary-input" id="minSalaryCustom" min="0" step="1" placeholder="自定义K" aria-label="自定义最低起薪(K)" />
+        <div class="multi-filter" id="scaleFilterBox">
+          <button type="button" class="multi-filter-btn" id="scaleFilterBtn" aria-haspopup="true" aria-expanded="false">规模：全部 ▾</button>
+          <div class="multi-filter-menu" id="scaleFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选规模（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="scaleSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="scaleClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="scaleFilterList"></div>
+          </div>
+        </div>
+        <div class="multi-filter" id="domainFilterBox">
+          <button type="button" class="multi-filter-btn" id="domainFilterBtn" aria-haspopup="true" aria-expanded="false">业务领域：全部 ▾</button>
+          <div class="multi-filter-menu" id="domainFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选业务领域（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="domainSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="domainClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="domainFilterList"></div>
+          </div>
+        </div>
+        <div class="multi-filter" id="expFilterBox">
+          <button type="button" class="multi-filter-btn" id="expFilterBtn" aria-haspopup="true" aria-expanded="false">年限：全部 ▾</button>
+          <div class="multi-filter-menu" id="expFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选年限（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="expSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="expClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="expFilterList"></div>
+          </div>
+        </div>
+        <div class="multi-filter" id="degreeFilterBox">
+          <button type="button" class="multi-filter-btn" id="degreeFilterBtn" aria-haspopup="true" aria-expanded="false">学历：全部 ▾</button>
+          <div class="multi-filter-menu" id="degreeFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选学历（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="degreeSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="degreeClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="degreeFilterList"></div>
+          </div>
+        </div>
+        <div class="multi-filter" id="activeFilter">
+          <button type="button" class="multi-filter-btn" id="activeFilterBtn" aria-haspopup="true" aria-expanded="false">活跃度：全部 ▾</button>
+          <div class="multi-filter-menu" id="activeFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选活跃度（按原始值多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="activeSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="activeClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="activeFilterList"></div>
+          </div>
+        </div>
+        <div class="multi-filter" id="signalFilter">
+          <button type="button" class="multi-filter-btn" id="signalFilterBtn" aria-haspopup="true" aria-expanded="false">有效性：全部 ▾</button>
+          <div class="multi-filter-menu" id="signalFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选有效性（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="signalSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="signalClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="signalFilterList"></div>
+          </div>
+        </div>
+        <select class="filter-select" id="starFilter" aria-label="标星状态筛选">
+          <option value="">标星：全部</option>
+          <option value="starred">仅看已标星 ★</option>
+          <option value="unstarred">仅看未标星 ☆</option>
+        </select>
+        <select class="filter-select" id="priorityFilter" aria-label="优先级筛选">
+          <option value="">优先级：全部</option>
+          <option value="has">仅看已设优先级</option>
+          <option value="1">优先级：1</option>
+          <option value="2">优先级：2</option>
+          <option value="3">优先级：3</option>
+          <option value="empty">未设优先级</option>
+        </select>
+        <select class="filter-select" id="statusFilter" aria-label="处理状态筛选">
+          <option value="">状态：全部</option>
+          <option value="__exclude_ignored__">隐藏「不考虑」</option>
+          <option value="待评估">待评估</option>
+          <option value="待投递">待投递</option>
+          <option value="已投递">已投递</option>
+          <option value="不考虑">不考虑</option>
+        </select>
+        <select class="filter-select" id="diffFilter" aria-label="变更状态筛选">
+          <option value="">变更：全部</option>
+          <option value="ADDED">仅看新增</option>
+          <option value="UPDATED">仅看有更新</option>
+          <option value="CHANGED">新增 + 有更新</option>
+          <option value="CLOSED">仅看已停招</option>
+        </select>
+        <select class="filter-select" id="resumeFilter" aria-label="简历文件筛选">
+          <option value="">简历文件：全部</option>
+          <option value="generated">简历：已生成</option>
+          <option value="none">简历：无</option>
+        </select>
+        <select class="filter-select" id="sortSelect" aria-label="排序方式">
+          <option value="default">排序：默认抓取顺序</option>
+          <option value="priority_asc">优先级：1 → 3</option>
+          <option value="scraped_desc">抓取时间：从新到旧</option>
+          <option value="signal_desc">有效性评分：从高到低</option>
+          <option value="min_desc">最低薪资：从高到低</option>
+          <option value="min_asc">最低薪资：从低到高</option>
+          <option value="max_desc">最高薪资：从高到低</option>
+          <option value="active_desc">招聘者活跃度优先</option>
+        </select>
+        <label class="check-pill" id="onlyJdPill">
+          <input type="checkbox" id="onlyJdCheck" />
+          <span>仅看有 JD</span>
+        </label>
+        <button type="button" class="btn" id="resetFilterBtn">重置</button>
+      </div>
+      <button type="button" class="btn btn-sm filter-collapse-btn" id="toggleFilterPanelBtn" aria-expanded="true">收起筛选 ▴</button>
+      </div>
+
+      <div class="stats-row">
+        <div class="stats-badges" id="statsBadges"></div>
+        <div class="stats-actions">
+          <button type="button" class="btn btn-sm btn-primary" id="exportCsvBtn" disabled>导出 CSV (0 条)</button>
+          <div class="column-picker">
+            <button type="button" class="btn btn-sm" id="columnPickerBtn">显示原始列 ▾</button>
+            <div class="column-dropdown" id="columnDropdown">
+              <div class="column-dropdown-title">额外展示列表原始字段</div>
+              <label class="column-option"><input type="checkbox" data-col="job_id" /> <span>job_id</span></label>
+              <label class="column-option"><input type="checkbox" data-col="salary_source" /> <span>salary_source</span></label>
+              <label class="column-option"><input type="checkbox" data-col="welfare" /> <span>welfare（福利）</span></label>
+              <label class="column-option"><input type="checkbox" data-col="job_labels" /> <span>job_labels</span></label>
+              <label class="column-option"><input type="checkbox" data-col="is_new" /> <span>is_new</span></label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="selection-bar">
+        <div class="selection-group">
+          <span class="sub-text" style="margin:0;">选岗更新：</span>
+          <button type="button" class="btn btn-sm" id="selectStarredBtn">勾选已标星</button>
+          <button type="button" class="btn btn-sm" id="selectTodoBtn">勾选待投递</button>
+          <button type="button" class="btn btn-sm" id="clearSelectionBtn">清空勾选</button>
+          <span class="sub-text" id="selectedCountText" style="margin:0;">已选 0 个</span>
+        </div>
+        <div class="selection-group">
+          <button type="button" class="btn btn-sm" id="batchPriorityBtn" disabled>设置优先级</button>
+          <button type="button" class="btn btn-sm" id="batchStatusBtn" disabled>批量修改状态</button>
+          <button type="button" class="btn btn-sm btn-primary" id="generateRefreshBtn" disabled>生成定点更新指令 (0 个)</button>
+        </div>
+      </div>
+
+      <div class="refresh-cmd-banner" id="refreshCmdBanner">
+        <code class="refresh-cmd-code" id="refreshCmdText"></code>
+        <div class="modal-toolbar-group">
+          <button type="button" class="btn btn-sm" id="copyRefreshCmdBtn">再次复制</button>
+          <button type="button" class="btn btn-sm" id="closeRefreshBannerBtn">收起</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="missing-banner" id="missingJobsBanner"></div>
+
+    <main class="table-card">
+      <div class="table-scroll" id="tableContainer"></div>
+    </main>
+  </div>
+
+  <!-- 详情弹窗 -->
+  <div class="modal-backdrop" id="detailModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-wrap">
+            <h2 class="modal-title" id="modalTitle"></h2>
+            <div class="modal-domain-tags" id="modalDomainTags" aria-label="业务领域标签"></div>
+          </div>
+          <div class="modal-header-actions">
+            <button type="button" class="btn btn-sm" id="copyJobIdBtn">复制 job_id</button>
+            <button type="button" class="btn btn-sm" id="copyJdBtn">复制 JD 文本</button>
+            <button type="button" class="btn btn-sm" id="modalCloseBtn" aria-label="关闭弹窗">关闭 (Esc)</button>
+          </div>
+        </div>
+        <div class="modal-summary-row">
+          <div class="modal-company-row" id="modalCompanyRow"></div>
+          <div class="modal-meta-chips" id="modalMetaChips"></div>
+        </div>
+        <div class="modal-salary-line" id="modalSalaryLine"></div>
+        <div class="modal-toolbar">
+          <div class="modal-toolbar-group">
+            <button type="button" class="btn btn-sm" id="prevJobBtn">← 上一条</button>
+            <button type="button" class="btn btn-sm" id="nextJobBtn">下一条 →</button>
+            <span class="sub-text" id="modalIndexText" style="margin:0 0 0 4px;"></span>
+          </div>
+          <div class="modal-toolbar-group">
+            <button type="button" class="btn btn-sm modal-output-btn" id="modalOutputFolderBtn" disabled>简历文件：无</button>
+            <button type="button" class="btn btn-sm" id="modalStarBtn">☆ 标星</button>
+            <select class="priority-select modal-priority-select priority-none" id="modalPrioritySelect" aria-label="弹窗优先级">
+              <option value="">优先级：--</option>
+              <option value="1">优先级：1</option>
+              <option value="2">优先级：2</option>
+              <option value="3">优先级：3</option>
+            </select>
+            <select class="status-select status-pending" id="modalStatusSelect" aria-label="弹窗处理状态">
+              <option value="待评估">待评估</option>
+              <option value="待投递">待投递</option>
+              <option value="已投递">已投递</option>
+              <option value="不考虑">不考虑</option>
+            </select>
+            <a class="btn btn-sm btn-primary" id="openBossLink" href="#" target="_blank" rel="noopener noreferrer">打开 BOSS 原链接</a>
+          </div>
+        </div>
+      </div>
+      <div class="modal-tabs" id="modalTabs" role="tablist">
+        <button type="button" class="modal-tab active" id="modalTabJd" role="tab" aria-selected="true">职位详情（JD）</button>
+        <button type="button" class="modal-tab modal-tab-jump modal-tab-signal" id="modalJumpSignal" title="定位到岗位有效性诊断">有效性诊断</button>
+        <button type="button" class="modal-tab modal-tab-jump modal-tab-note" id="modalJumpNote" title="定位到我的备注">备注</button>
+        <span class="modal-tab-divider" aria-hidden="true"></span>
+        <button type="button" class="modal-tab" id="modalTabGreeting" role="tab" aria-selected="false" disabled>打招呼话术</button>
+        <button type="button" class="modal-tab" id="modalTabAnalysis" role="tab" aria-selected="false" disabled>匹配分析 &amp; 面试稿</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- 编辑备注弹窗 -->
+  <div class="modal-backdrop note-modal-backdrop" id="noteModal" role="dialog" aria-modal="true" aria-labelledby="noteModalTitle">
+    <div class="modal-dialog note-modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-wrap">
+            <h2 class="modal-title" id="noteModalTitle">编辑岗位备注</h2>
+            <div class="note-modal-subtitle" id="noteModalSubtitle"></div>
+          </div>
+          <button type="button" class="btn btn-sm" id="noteCloseBtn" aria-label="关闭备注弹窗">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <textarea class="note-textarea" id="noteTextarea" maxlength="2000" placeholder="填写沟通情况、内推线索、面试重点或个人备注..."></textarea>
+        <div class="note-modal-footer">
+          <span class="note-char-count" id="noteCharCount">0 / 2000</span>
+          <div class="modal-toolbar-group">
+            <button type="button" class="btn btn-sm" id="noteClearBtn">清空备注</button>
+            <button type="button" class="btn btn-sm" id="noteCancelBtn">取消</button>
+            <button type="button" class="btn btn-sm btn-primary" id="noteSaveBtn">保存 (Ctrl+↵)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 批量修改状态弹窗 -->
+  <div class="modal-backdrop note-modal-backdrop" id="batchStatusModal" role="dialog" aria-modal="true" aria-labelledby="batchStatusModalTitle">
+    <div class="modal-dialog batch-status-dialog">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-wrap">
+            <h2 class="modal-title" id="batchStatusModalTitle">批量修改处理状态</h2>
+          </div>
+          <button type="button" class="btn btn-sm" id="batchStatusCloseBtn" aria-label="关闭批量修改弹窗">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="batch-status-summary" id="batchStatusCountText">已选择 0 个岗位</div>
+        <div class="batch-status-field">
+          <label for="batchStatusModalSelect" class="sub-text" style="margin:0;">请选择要修改的处理状态</label>
+          <select class="status-select status-pending batch-status-modal-select" id="batchStatusModalSelect" aria-label="批量修改目标处理状态">
+            <option value="">请选择状态</option>
+            <option value="待评估">待评估</option>
+            <option value="待投递">待投递</option>
+            <option value="已投递">已投递</option>
+            <option value="不考虑">不考虑</option>
+          </select>
+        </div>
+        <div class="note-modal-footer">
+          <span></span>
+          <div class="modal-toolbar-group">
+            <button type="button" class="btn btn-sm" id="batchStatusCancelBtn">取消</button>
+            <button type="button" class="btn btn-sm btn-primary" id="batchStatusConfirmBtn" disabled>确认修改</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 批量设置优先级弹窗 -->
+  <div class="modal-backdrop note-modal-backdrop" id="batchPriorityModal" role="dialog" aria-modal="true" aria-labelledby="batchPriorityModalTitle">
+    <div class="modal-dialog batch-status-dialog">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-wrap">
+            <h2 class="modal-title" id="batchPriorityModalTitle">批量设置优先级</h2>
+          </div>
+          <button type="button" class="btn btn-sm" id="batchPriorityCloseBtn" aria-label="关闭批量设置优先级弹窗">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="batch-status-summary" id="batchPriorityCountText">已选择 0 个岗位</div>
+        <div class="batch-status-field">
+          <label for="batchPriorityModalSelect" class="sub-text" style="margin:0;">请选择要设置的优先级</label>
+          <select class="priority-select priority-none batch-status-modal-select" id="batchPriorityModalSelect" aria-label="批量设置目标优先级">
+            <option value="__unset__">请选择优先级</option>
+            <option value="1">优先级：1</option>
+            <option value="2">优先级：2</option>
+            <option value="3">优先级：3</option>
+            <option value="">清空优先级（--）</option>
+          </select>
+        </div>
+        <div class="note-modal-footer">
+          <span></span>
+          <div class="modal-toolbar-group">
+            <button type="button" class="btn btn-sm" id="batchPriorityCancelBtn">取消</button>
+            <button type="button" class="btn btn-sm btn-primary" id="batchPriorityConfirmBtn" disabled>确认设置</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
