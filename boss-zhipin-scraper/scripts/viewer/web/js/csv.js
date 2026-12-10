@@ -38,6 +38,10 @@ export function buildCsvContent(rows) {
     "岗位原链接",
     "公司主页",
     "job_id",
+    "match_score",
+    "best_template",
+    "route_tier",
+    "missing_keywords",
   ];
   const lines = [headers.map(csvEscape).join(",")];
   for (const r of rows) {
@@ -49,6 +53,7 @@ export function buildCsvContent(rows) {
       ? sig.flags.map(f => SIGNAL_FLAG_LABELS[f] || f).join(" | ")
       : "";
     const jobUrl = j.job_link || d.job_link || d.link || "";
+    const m = r.match;
     const record = [
       sig ? sig.tier : "",
       sig ? sig.score : "",
@@ -77,6 +82,10 @@ export function buildCsvContent(rows) {
       jobUrl,
       j.company_link || "",
       j.job_id || "",
+      m ? m.score : "",
+      m ? m.best_template : "",
+      m ? m.route_tier : "",
+      m && Array.isArray(m.missing_keywords) ? m.missing_keywords.join(" | ") : "",
     ];
     lines.push(record.map(csvEscape).join(","));
   }

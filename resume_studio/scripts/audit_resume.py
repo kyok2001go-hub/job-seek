@@ -17,6 +17,7 @@ for _stream in (sys.stdout, sys.stderr):
 STUDIO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FACTS = STUDIO_ROOT / "02_career_base" / "work_facts.md"
 DEFAULT_GUARDRAILS = STUDIO_ROOT / "02_career_base" / "guardrails.md"
+DEFAULT_FOCUS_HIGHLIGHTS = STUDIO_ROOT / "02_career_base" / "focus_highlights.md"
 
 STATIC_BUZZWORDS = (
     "助力企业数字化升级",
@@ -30,6 +31,18 @@ STATIC_BUZZWORDS = (
 )
 
 WEAK_OPENING_VERB_RE = re.compile(r"^(参与|协助|配合|辅助|负责维护|帮忙)")
+ABSTRACT_PREFIX_RE = re.compile(
+    r"(跨线抽象|降级策略|能力复用|价值闭环|全链路(?:智能化)?赋能|工程化(?:闭环|治理)|"
+    r"需求优先级与从\s*0\s*到\s*1|^(?:从\s*0\s*到\s*1(?:[（(]0-1[）)])?)$|"
+    r"^(?:需求优先级|跨部门协作|系统化赋能|多端协同|敏捷迭代与协同)(?:与|/|、))"
+)
+DELIVERY_VERB_RE = re.compile(r"(主导|交付|上线|推出|建立|搭建|重构|落地|开发|完成|带教|负责|解决)")
+OBSCURE_JARGON_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"参考源强约束"), "参考源强约束", "建议改用大白话，如“上传内部课件作为参考范围并结合人工审校”"),
+    (re.compile(r"多营期串扰"), "多营期串扰", "建议改用大白话，如“让不同期次培训数据相互独立、互不影响”"),
+    (re.compile(r"贯穿[^，。；]{0,12}闭环"), "贯穿…闭环", "请核对是否为两个独立功能硬凑成的闭环，避免语义失真"),
+    (re.compile(r"内容隔离复制架构"), "内容隔离复制架构", "建议补充业务大白话解释，如“各期内容独立复制、互不干扰”"),
+)
 DIRTY_CHAR_RE = re.compile(r"[\u200b-\u200f\ufeff\u202a-\u202e\u2060\x00-\x08\x0b\x0c\x0e-\x1f]")
 DIRTY_MARKER_RE = re.compile(r"(\[X%\]|\[待补充\]|\bTODO\b|\bTBD\b|\bneeds_proof\b|<<<|>>>|\{\")", re.IGNORECASE)
 
@@ -115,16 +128,25 @@ def _split_kw_cell(cell_text: str, *, is_forbidden: bool = False) -> list[str]:
     return list(dict.fromkeys(results))
 
 
-def parse_match_analysis_keywords(md_text: str) -> tuple[list[str], list[str]]:
-    """Extract Safe-to-Echo and Forbidden keyword lists from Section 2 table of match_analysis.md."""
+def parse_match_analysis_keyword_buckets(md_text: str) -> dict[str, list[str]]:
+    """Extract keyword buckets from Section 2 table of match_analysis.md (supports V2.5 3-col and V2.8 4-col)."""
+    core_anchors: list[str] = []
+    natural_echo: list[str] = []
     safe_kws: list[str] = []
     forbidden_kws: list[str] = []
     in_bucket_table = False
+    is_v28_four_col = False
 
     for line in md_text.splitlines():
         stripped = line.strip()
-        if "三桶关键词" in stripped or ("Safe-to-Echo" in stripped and "Forbidden" in stripped):
+        if (
+            "三桶关键词" in stripped
+            or ("Safe-to-Echo" in stripped and "Forbidden" in stripped)
+            or ("Core Anchor" in stripped and "Forbidden" in stripped)
+            or ("核心锚点" in stripped and "Forbidden" in stripped)
+        ):
             in_bucket_table = True
+            is_v28_four_col = False
         elif in_bucket_table and stripped.startswith("## "):
             break
 
@@ -134,13 +156,38 @@ def parse_match_analysis_keywords(md_text: str) -> tuple[list[str], list[str]]:
         if len(cells) < 3:
             continue
         first = cells[0].lower()
-        if first.startswith(":---") or "关键词桶" in first or "维度" in first:
+        if "关键词桶" in first or "维度" in first:
+            header_joined = " ".join(cells[1:]).lower()
+            if len(cells) >= 4 and ("core anchor" in header_joined or "核心锚点" in header_joined):
+                is_v28_four_col = True
+            continue
+        if first.startswith(":---") or first.startswith("---"):
             continue
         if any(bucket in first for bucket in ("domain", "tech", "bonus", "领域", "技术", "亮点")):
-            safe_kws.extend(_split_kw_cell(cells[1], is_forbidden=False))
-            forbidden_kws.extend(_split_kw_cell(cells[2], is_forbidden=True))
+            if is_v28_four_col and len(cells) >= 4:
+                c_list = _split_kw_cell(cells[1], is_forbidden=False)
+                n_list = _split_kw_cell(cells[2], is_forbidden=False)
+                f_list = _split_kw_cell(cells[3], is_forbidden=True)
+                core_anchors.extend(c_list)
+                natural_echo.extend(n_list)
+                safe_kws.extend(c_list + n_list)
+                forbidden_kws.extend(f_list)
+            else:
+                safe_kws.extend(_split_kw_cell(cells[1], is_forbidden=False))
+                forbidden_kws.extend(_split_kw_cell(cells[2], is_forbidden=True))
 
-    return list(dict.fromkeys(safe_kws)), list(dict.fromkeys(forbidden_kws))
+    return {
+        "core_anchors": list(dict.fromkeys(core_anchors)),
+        "natural_echo": list(dict.fromkeys(natural_echo)),
+        "safe_keywords": list(dict.fromkeys(safe_kws)),
+        "forbidden_keywords": list(dict.fromkeys(forbidden_kws)),
+    }
+
+
+def parse_match_analysis_keywords(md_text: str) -> tuple[list[str], list[str]]:
+    """Extract Safe-to-Echo and Forbidden keyword lists from Section 2 table of match_analysis.md."""
+    buckets = parse_match_analysis_keyword_buckets(md_text)
+    return buckets["safe_keywords"], buckets["forbidden_keywords"]
 
 
 def extract_drilldown_paths_from_match_analysis(md_text: str, career_base_dir: Path) -> list[Path]:
@@ -247,8 +294,9 @@ def audit_keywords(
     data: dict[str, Any],
     safe_keywords: list[str],
     forbidden_keywords: list[str],
+    core_anchors: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    """Check Safe-to-Echo word-boundary hit rate, Forbidden zero-leak, and per-bullet density."""
+    """Check Core Anchor 100% / V2.5 Safe-to-Echo 80%, Forbidden zero-leak, and per-bullet density."""
     hard_fails: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
 
@@ -269,17 +317,37 @@ def audit_keywords(
                     }
                 )
 
+    effective_core = list(dict.fromkeys(core_anchors or []))
+    core_hits: list[str] = []
+    core_missed: list[str] = []
+    for kw in effective_core:
+        if keyword_in_text(kw, full_text):
+            core_hits.append(kw)
+        else:
+            core_missed.append(kw)
+
+    if effective_core and core_missed:
+        hard_fails.append(
+            {
+                "code": "CORE_ANCHOR_MISSED",
+                "location": "global",
+                "missed_keywords": core_missed,
+                "message": f"核心锚点 Core Anchor 缺失 {len(core_missed)} 项（须 100% 命中）: {core_missed}",
+            }
+        )
+
+    effective_safe = list(dict.fromkeys(list(safe_keywords) + effective_core))
     hit_kws: list[str] = []
     missed_kws: list[str] = []
-    for kw in safe_keywords:
+    for kw in effective_safe:
         if keyword_in_text(kw, full_text):
             hit_kws.append(kw)
         else:
             missed_kws.append(kw)
 
-    total_safe = len(safe_keywords)
+    total_safe = len(effective_safe)
     hit_rate = (len(hit_kws) / total_safe) if total_safe > 0 else 1.0
-    if total_safe > 0 and hit_rate < 0.80:
+    if not effective_core and total_safe > 0 and hit_rate < 0.80:
         hard_fails.append(
             {
                 "code": "LOW_KEYWORD_HIT_RATE",
@@ -293,7 +361,7 @@ def audit_keywords(
     for sec, _idx, loc, text in all_entries:
         if ".bullets[" not in loc:
             continue
-        matched_in_bullet = [kw for kw in safe_keywords if keyword_in_text(kw, text)]
+        matched_in_bullet = [kw for kw in effective_safe if keyword_in_text(kw, text)]
         if len(matched_in_bullet) > 4:
             warnings.append(
                 {
@@ -301,7 +369,7 @@ def audit_keywords(
                     "location": loc,
                     "count": len(matched_in_bullet),
                     "keywords": matched_in_bullet,
-                    "message": f"单条命中 {len(matched_in_bullet)} 个 Safe-to-Echo 词，建议控制在 4 个以内避免堆砌感",
+                    "message": f"单条命中 {len(matched_in_bullet)} 个关键词，建议控制在 4 个以内避免堆砌感",
                 }
             )
 
@@ -310,19 +378,70 @@ def audit_keywords(
         "safe_keyword_total": total_safe,
         "safe_keyword_hit_rate": round(hit_rate, 3),
         "missed_safe_keywords": missed_kws,
+        "core_anchor_hits": len(core_hits),
+        "core_anchor_total": len(effective_core),
+        "missed_core_anchors": core_missed,
         "forbidden_leak_count": len(leaked),
     }
     return hard_fails, warnings, metrics
+
+
+def _detect_multi_topic_packing(body: str) -> str | None:
+    """Detect whether a single bullet packs 3+ unrelated deliverables/clauses together."""
+    if not body:
+        return None
+    if body.count("；") >= 2:
+        return "单条含≥3个分号分句"
+
+    body_no_parens = re.sub(r"[（(][^）)]*[）)]", "", body)
+    clauses = [c.strip() for c in re.split(r"[，；。]", body_no_parens) if c.strip()]
+    verb_clauses = sum(1 for c in clauses if DELIVERY_VERB_RE.search(c))
+    if verb_clauses >= 3:
+        return f"单条含{verb_clauses}个独立交付动词分句"
+
+    for clause in re.split(r"[，；。]", body):
+        c_clean = clause.strip()
+        if len(c_clean) < 28:
+            continue
+        parts = [p.strip() for p in re.split(r"[、与及]", c_clean) if p.strip()]
+        if len(parts) >= 3:
+            non_pure_metric_tagged = [
+                p
+                for p in parts
+                if not re.match(r"^(?:约|累计|共|新增|含|约有)?\s*\d", p)
+                and re.search(r"(\d|[（(][^）)]+[）)])", p)
+            ]
+            if len(non_pure_metric_tagged) >= 2:
+                return "单个并列短语打包≥3个带独立数据/说明的项目"
+    return None
+
+
+def _detect_dual_topic_packing(raw_prefix: str, body: str) -> str | None:
+    """Detect dual-topic packing via semicolon-joined dual deliverables or 'A与B' prefix + semicolon."""
+    if not body or "；" not in body:
+        return None
+    body_no_parens = re.sub(r"[（(][^）)]*[）)]", "", body)
+    semi_parts = [p.strip() for p in body_no_parens.split("；") if p.strip()]
+    verb_parts = sum(1 for p in semi_parts if DELIVERY_VERB_RE.search(p))
+    if verb_parts >= 2:
+        return "单条以分号拼接两项独立交付动作"
+    if raw_prefix and re.search(r"^.{4,}[与及].{4,}$", raw_prefix):
+        return "冒号前缀以“与/及”连接两项主题且正文含分号并列"
+    return None
 
 
 def audit_narrative_and_sanitation(
     data: dict[str, Any],
     core_index: int = 0,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    """Scan forbidden closing buzzwords, dirty markers/chars, and L1 weak opening verbs."""
+    """Scan forbidden closing buzzwords, dirty markers/chars, abstract prefixes, packing, jargon, and L1 weak verbs."""
     hard_fails: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     buzzword_count = 0
+    abstract_prefix_count = 0
+    multi_topic_packing_count = 0
+    dual_topic_packing_count = 0
+    obscure_jargon_count = 0
 
     for sec, idx, loc, text in _iter_experience_texts(data):
         if text.count("**") % 2 != 0:
@@ -377,6 +496,61 @@ def audit_narrative_and_sanitation(
                     }
                 )
 
+        if ".bullets[" in loc:
+            raw_prefix = ""
+            colon_match = re.match(r"^\s*([^：:]+)[：:]\s*(.*)$", clean)
+            if colon_match:
+                raw_prefix = re.sub(r"^\s*(?:[一二三四五六七八九十\d]+[、.)）]\s*)", "", colon_match.group(1)).strip()
+                body_part = colon_match.group(2).strip()
+                if raw_prefix and ABSTRACT_PREFIX_RE.search(raw_prefix):
+                    abstract_prefix_count += 1
+                    warnings.append(
+                        {
+                            "code": "ABSTRACT_PREFIX_DETECTED",
+                            "location": loc,
+                            "token": raw_prefix,
+                            "message": f"前缀 '{raw_prefix}' 过于抽象概念化，建议改写为具体产品/专项动作名词",
+                        }
+                    )
+            else:
+                body_part = clean
+
+            packing_reason = _detect_multi_topic_packing(body_part)
+            if packing_reason:
+                multi_topic_packing_count += 1
+                warnings.append(
+                    {
+                        "code": "MULTI_TOPIC_PACKING",
+                        "location": loc,
+                        "token": packing_reason,
+                        "message": f"疑似多事打包（{packing_reason}），建议拆分为“一 Bullet 一事”提升 5 秒可读性",
+                    }
+                )
+            else:
+                dual_reason = _detect_dual_topic_packing(raw_prefix, body_part)
+                if dual_reason:
+                    dual_topic_packing_count += 1
+                    warnings.append(
+                        {
+                            "code": "DUAL_TOPIC_PACKING",
+                            "location": loc,
+                            "token": dual_reason,
+                            "message": f"疑似两件独立工作硬拼（{dual_reason}），建议拆分为两条单事 Bullet",
+                        }
+                    )
+
+            for rx, label, hint in OBSCURE_JARGON_PATTERNS:
+                if rx.search(clean):
+                    obscure_jargon_count += 1
+                    warnings.append(
+                        {
+                            "code": "OBSCURE_JARGON_WARNING",
+                            "location": loc,
+                            "token": label,
+                            "message": f"出现生造/晦涩表达 '{label}'，{hint}",
+                        }
+                    )
+
         if sec == "work_experiences" and idx == core_index and ".bullets[" in loc:
             b_num = int(loc.rsplit("[", 1)[1].rstrip("]"))
             if b_num < 3:
@@ -392,13 +566,20 @@ def audit_narrative_and_sanitation(
                         }
                     )
 
-    return hard_fails, warnings, {"buzzword_violation_count": buzzword_count}
+    return hard_fails, warnings, {
+        "buzzword_violation_count": buzzword_count,
+        "abstract_prefix_count": abstract_prefix_count,
+        "multi_topic_packing_count": multi_topic_packing_count,
+        "dual_topic_packing_count": dual_topic_packing_count,
+        "obscure_jargon_count": obscure_jargon_count,
+    }
 
 
 def audit_lengths(
     data: dict[str, Any],
     core_index: int = 0,
     max_total_chars: int = 1650,
+    max_l2_chars: int = 130,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Audit graded STAR bullet character budgets and overall resume word budget."""
     hard_fails: list[dict[str, Any]] = []
@@ -415,13 +596,13 @@ def audit_lengths(
         bullets = entry.get("bullets") or []
 
         if idx == core_index:
-            if len(bullets) < 3 or len(bullets) > 6:
+            if len(bullets) < 3 or len(bullets) > 8:
                 warnings.append(
                     {
                         "code": "CORE_BULLET_COUNT",
                         "location": f"work_experiences[{idx}]",
                         "count": len(bullets),
-                        "message": f"核心段建议保留 4–5 条 Bullet（当前 {len(bullets)} 条）",
+                        "message": f"核心段建议保留 5–7 条一卡一事 Bullet（允许 3–8 条，当前 {len(bullets)} 条）",
                     }
                 )
         elif idx >= 2:
@@ -450,23 +631,23 @@ def audit_lengths(
 
             if idx == core_index and b_idx < 3:
                 core_l1_lengths.append(blen)
-                if blen < 70 or blen > 125:
+                if blen < 45 or blen > 150:
                     warnings.append(
                         {
                             "code": "L1_LENGTH_OUT_OF_WINDOW",
                             "location": loc,
                             "length": blen,
-                            "message": f"L1 王牌条建议 75–110 字（硬窗 70–125 字，当前 {blen} 字）",
+                            "message": f"L1 单事条建议 50–125 字（硬窗 45–150 字，当前 {blen} 字）",
                         }
                     )
             elif idx in (core_index, 1):
-                if blen > 85:
+                if blen > max_l2_chars:
                     warnings.append(
                         {
                             "code": "L2_LENGTH_OVER_BUDGET",
                             "location": loc,
                             "length": blen,
-                            "message": f"L2 精炼条建议 50–70 字（当前 {blen} 字，偏长）",
+                            "message": f"L2 精炼条建议 45–{max_l2_chars} 字（当前 {blen} 字，偏长）",
                         }
                     )
             elif idx >= 2 and blen > 70:
@@ -486,13 +667,13 @@ def audit_lengths(
         for b_idx, bullet in enumerate(proj.get("bullets") or []):
             blen = len(_strip_bold_markers(str(bullet or "")))
             total_chars += blen
-            if blen > 125:
+            if blen > 150:
                 warnings.append(
                     {
                         "code": "PROJECT_LENGTH_OVER_BUDGET",
                         "location": f"project_experiences[{p_idx}].bullets[{b_idx}]",
                         "length": blen,
-                        "message": f"项目条目过长（当前 {blen} 字）",
+                        "message": f"项目条目过长（上限 150 字，当前 {blen} 字）",
                     }
                 )
 
@@ -631,6 +812,476 @@ def audit_greeting(
     return hard_fails, warnings, {"greeting_passed": len(hard_fails) == 0}
 
 
+def parse_redacted_names_from_guardrails(guardrails_text: str) -> list[str]:
+    """Extract backtick-delimited client/partner redaction blacklist entries from guardrails.md."""
+    names: list[str] = []
+    for line in guardrails_text.splitlines():
+        stripped = line.strip()
+        if not any(tag in stripped for tag in ("禁写客户", "脱敏名单", "禁写名称")):
+            continue
+        cleaned_line = re.sub(r"（[^）]*）\s*。?\s*$", "", stripped)
+        for token in re.findall(r"`([^`]+)`", cleaned_line):
+            clean = token.strip()
+            if not clean or "/" in clean or re.search(r"\.(?:md|py|json|docx|txt)$", clean, re.IGNORECASE):
+                continue
+            if clean not in names:
+                names.append(clean)
+    return names
+
+
+def parse_required_employers_from_guardrails(guardrails_text: str) -> list[str]:
+    """Extract backtick-delimited mandatory full-timeline employer names from guardrails.md."""
+    employers: list[str] = []
+    for line in guardrails_text.splitlines():
+        stripped = line.strip()
+        if not any(tag in stripped for tag in ("必留完整履历雇主", "必留雇主名单", "硬性必留公司")):
+            continue
+        cleaned_line = re.sub(r"（[^）]*）\s*。?\s*$", "", stripped)
+        for token in re.findall(r"`([^`]+)`", cleaned_line):
+            clean = token.strip()
+            if clean and clean not in employers:
+                employers.append(clean)
+    return employers
+
+
+def _normalize_employer_name(name: str) -> str:
+    return re.sub(r"\s+", "", str(name or "").replace("（", "(").replace("）", ")")).lower()
+
+
+def audit_required_employers(
+    data: dict[str, Any],
+    required_employers: list[str],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Enforce that every mandatory employer appears in work_experiences with >= 1 non-empty bullet."""
+    hard_fails: list[dict[str, Any]] = []
+    clean_reqs = [e.strip() for e in required_employers if str(e).strip()]
+    if not clean_reqs:
+        return hard_fails, {
+            "required_employer_total": 0,
+            "missing_required_employers": [],
+            "empty_employer_bullets_count": 0,
+        }
+
+    present_by_norm: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, exp in enumerate(data.get("work_experiences") or []):
+        if not isinstance(exp, dict):
+            continue
+        norm_comp = _normalize_employer_name(str(exp.get("company") or ""))
+        if norm_comp:
+            present_by_norm.setdefault(norm_comp, []).append((idx, exp))
+
+    missing: list[str] = []
+    empty_cnt = 0
+    for req in clean_reqs:
+        norm_req = _normalize_employer_name(req)
+        matches = present_by_norm.get(norm_req) or []
+        if not matches:
+            missing.append(req)
+            hard_fails.append(
+                {
+                    "code": "MISSING_REQUIRED_EMPLOYER",
+                    "location": "work_experiences",
+                    "company": req,
+                    "message": f"缺少必留履历雇主 '{req}'（须完整保留全部 {len(clean_reqs)} 家雇主且每家至少 1 条工作经历，避免时间线断裂）",
+                }
+            )
+            continue
+        has_non_empty = any(
+            str(b or "").strip()
+            for _idx, exp in matches
+            for b in (exp.get("bullets") or [])
+        )
+        if not has_non_empty:
+            empty_cnt += 1
+            first_idx = matches[0][0]
+            hard_fails.append(
+                {
+                    "code": "EMPTY_EMPLOYER_BULLETS",
+                    "location": f"work_experiences[{first_idx}]",
+                    "company": req,
+                    "message": f"必留履历雇主 '{req}' 至少须保留 1 条非空工作经历（当前为 0 条）",
+                }
+            )
+
+    return hard_fails, {
+        "required_employer_total": len(clean_reqs),
+        "missing_required_employers": missing,
+        "empty_employer_bullets_count": empty_cnt,
+    }
+
+
+_HIGHLIGHT_STOPWORDS = frozenset(
+    {
+        "从0到1",
+        "0到1",
+        "产品经理",
+        "AI产品",
+        "个人项目",
+        "工作经历",
+        "产品负责人",
+        "全链路",
+        "全链路落地",
+        "闭环",
+        "产品",
+        "系统",
+        "应用",
+        "平台",
+        "落地",
+        "AI",
+        "PM",
+        "SaaS",
+        "Pro",
+        "Coding",
+        "Web",
+        "APP",
+    }
+)
+
+
+def _is_focus_placeholder(text: str) -> bool:
+    s = text.strip()
+    if not s:
+        return True
+    if re.fullmatch(r"(?:-+|—+|N/?A|无|暂无)", s, re.IGNORECASE):
+        return True
+    if re.fullmatch(r"【[^】]*】?", s):
+        return True
+    return False
+
+
+def _parse_focus_priority_table(md_text: str) -> dict[str, tuple[str, str, int]]:
+    """Parse centralized global priority table mapping card IDs (e.g. 'A-1') to (bucket, rank, order)."""
+    prio_map: dict[str, tuple[str, str, int]] = {}
+    order_idx = 0
+    for raw_line in md_text.splitlines():
+        stripped = raw_line.strip()
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cells) < 2:
+            continue
+        if all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+            continue
+        m_prio = re.match(r"^`?(P[012])(?:-(\d+))?`?$", cells[0], re.IGNORECASE)
+        if not m_prio:
+            continue
+        bucket = m_prio.group(1).upper()
+        rank = cells[0].strip("`").upper()
+        rest_cells = " ".join(cells[1:])
+        m_cid = re.search(r"\[([A-Za-z]\d*-\d+[A-Za-z]?)\]", rest_cells)
+        if not m_cid:
+            m_cid = re.fullmatch(r"`?([A-Za-z]\d*-\d+[A-Za-z]?)`?", cells[1].strip())
+        if not m_cid:
+            continue
+        cid = m_cid.group(1).upper()
+        if cid not in prio_map:
+            prio_map[cid] = (bucket, rank, order_idx)
+            order_idx += 1
+    return prio_map
+
+
+_KNOWN_FOCUS_FIELDS = frozenset(
+    {
+        "来源归属",
+        "适用方向",
+        "适用岗位方向",
+        "可复用锚点词",
+        "标准底稿",
+        "对应内容概述",
+        "最想讲透的具体亮点与大白话说明",
+        "微调说明",
+        "事实源锚点",
+    }
+)
+
+
+def parse_focus_highlights(md_text: str) -> dict[str, list[dict[str, Any]]]:
+    """Parse highlight cards (supports both V2.9.1 A-F + centralized priority table and legacy [P0-x])."""
+    prio_map = _parse_focus_priority_table(md_text)
+    result: dict[str, list[dict[str, Any]]] = {"P0": [], "P1": [], "P2": [], "UNRANKED": []}
+    cards: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    active_field: str | None = None
+
+    def _clean_subline(raw_line: str) -> str:
+        s = raw_line.strip()
+        s = re.sub(r"^[-*+]\s+", "", s).strip()
+        return s
+
+    for raw_line in md_text.splitlines():
+        stripped = raw_line.strip()
+        if stripped == "---" or re.match(r"^#{1,2}(?!#)\s+", stripped):
+            current = None
+            active_field = None
+            continue
+
+        hdr = re.match(r"^###\s+`?\[([A-Za-z]\d*-\d+[A-Za-z]?|P[012]-\d+)\]`?\s*(.+?)\s*$", stripped)
+        if hdr:
+            hid = hdr.group(1).strip()
+            title = hdr.group(2).strip()
+            raw_tokens = [t.strip() for t in re.split(r"[：:、/+&（）()「」《》\s，,]+", title) if t.strip()]
+            title_tokens = [
+                t
+                for t in raw_tokens
+                if not t.isdigit()
+                and t not in _HIGHLIGHT_STOPWORDS
+                and (len(t) >= 3 or re.fullmatch(r"[A-Za-z][A-Za-z0-9_+.-]{2,}", t))
+            ]
+            current = {
+                "id": hid,
+                "priority": "",
+                "priority_rank": "",
+                "title": title,
+                "source": "",
+                "target_directions": [],
+                "anchors": [],
+                "title_tokens": list(dict.fromkeys(title_tokens)),
+                "_canonical_draft_lines": [],
+                "_overview_lines": [],
+                "_tuning_notes_lines": [],
+            }
+            cards.append(current)
+            active_field = None
+            continue
+
+        if current is None or not stripped:
+            continue
+
+        is_indented = bool(raw_line[:1].isspace())
+        top_field: tuple[str, str] | None = None
+        if not is_indented:
+            cand = re.match(r"^[-*]\s+\*\*([^*]+?)\*\*\s*(.*)$", stripped)
+            if cand:
+                raw_key = cand.group(1).strip().rstrip("：:")
+                cand_key = re.sub(
+                    r"(?:\s*(?:[（(][^）)]*[）)]|【[^】]*】|\[[^\]]*\]))+$",
+                    "",
+                    raw_key,
+                ).strip()
+                if cand_key in _KNOWN_FOCUS_FIELDS:
+                    top_field = (cand_key, cand.group(2).lstrip("：:").strip())
+
+        if top_field is not None:
+            field_key, val = top_field
+            active_field = None
+
+            if field_key == "来源归属":
+                current["source"] = "" if _is_focus_placeholder(val) else val
+            elif field_key in ("适用方向", "适用岗位方向"):
+                dirs: list[str] = []
+                for part in re.split(r"[、,，/]", val):
+                    cleaned = part.strip().rstrip("。")
+                    if cleaned and not _is_focus_placeholder(cleaned):
+                        dirs.append(cleaned)
+                current["target_directions"] = list(dict.fromkeys(dirs))
+            elif field_key == "可复用锚点词":
+                backtick_items = re.findall(r"`([^`]+)`", val)
+                if backtick_items:
+                    raw_items = backtick_items
+                    tail_clean = re.sub(r"`[^`]+`", "", val)
+                    for extra in re.split(r"[、,，;；]", tail_clean):
+                        ex = extra.strip()
+                        if ex and not _is_focus_placeholder(ex):
+                            raw_items.append(ex)
+                else:
+                    raw_items = [x.strip() for x in re.split(r"[、,，;；]", val) if x.strip()]
+                expanded: list[str] = []
+                for item in raw_items:
+                    cleaned = item.strip().rstrip("。")
+                    if not cleaned or _is_focus_placeholder(cleaned):
+                        continue
+                    expanded.append(cleaned)
+                    for sub in re.split(r"\s*/\s*", cleaned):
+                        s = sub.strip()
+                        if s and s not in expanded and (len(s) >= 2 or re.fullmatch(r"[A-Za-z0-9_+.-]+", s)):
+                            expanded.append(s)
+                current["anchors"] = list(dict.fromkeys(expanded))
+            elif field_key == "标准底稿":
+                active_field = "canonical_draft"
+                if not _is_focus_placeholder(val):
+                    current["_canonical_draft_lines"].append(val)
+            elif field_key in ("对应内容概述", "最想讲透的具体亮点与大白话说明"):
+                active_field = "overview"
+                if not _is_focus_placeholder(val):
+                    current["_overview_lines"].append(val)
+            elif field_key == "微调说明":
+                active_field = "tuning_notes"
+                if not _is_focus_placeholder(val):
+                    current["_tuning_notes_lines"].append(val)
+            continue
+
+        if active_field and (is_indented or re.match(r"^[-*+]\s+", stripped)):
+            sub = _clean_subline(raw_line)
+            if sub and not _is_focus_placeholder(sub):
+                current[f"_{active_field}_lines"].append(sub)
+
+    for idx, card in enumerate(cards):
+        card["canonical_draft"] = "\n".join(card.pop("_canonical_draft_lines")).strip()
+        card["overview"] = "\n".join(card.pop("_overview_lines")).strip()
+        card["tuning_notes"] = "\n".join(card.pop("_tuning_notes_lines")).strip()
+
+        hid_upper = card["id"].upper()
+        legacy_m = re.match(r"^(P[012])-(\d+)$", hid_upper)
+        if legacy_m:
+            bucket = legacy_m.group(1)
+            card["priority"] = bucket
+            card["priority_rank"] = hid_upper
+            card["_sort_key"] = (0, int(legacy_m.group(2)), idx)
+            result[bucket].append(card)
+        elif hid_upper in prio_map:
+            bucket, rank, order_idx = prio_map[hid_upper]
+            card["priority"] = bucket
+            card["priority_rank"] = rank
+            card["_sort_key"] = (1, order_idx, idx)
+            result[bucket].append(card)
+        else:
+            card["priority"] = "UNRANKED"
+            card["priority_rank"] = ""
+            result["UNRANKED"].append(card)
+
+    for bucket in ("P0", "P1", "P2"):
+        result[bucket].sort(key=lambda c: c.pop("_sort_key", (2, 0, 0)))
+
+    return result
+
+
+def audit_focus_coverage(
+    data: dict[str, Any],
+    focus_items: dict[str, list[dict[str, Any]]],
+    *,
+    min_p0_hits: int = 2,
+    strict_focus: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Verify whether the generated resume covers at least min_p0_hits P0 highlights unless overridden."""
+    hard_fails: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+
+    all_entries = _iter_experience_texts(data)
+    full_text = "\n".join(text for _sec, _idx, _loc, text in all_entries)
+
+    def _match_entry(entry: dict[str, Any]) -> list[str]:
+        candidates = list(dict.fromkeys((entry.get("anchors") or []) + (entry.get("title_tokens") or [])))
+        matched: list[str] = []
+        for cand in candidates:
+            if keyword_in_text(cand, full_text):
+                matched.append(cand)
+        return matched
+
+    p0_items = focus_items.get("P0") or []
+    p1_items = focus_items.get("P1") or []
+    p0_hits: list[dict[str, Any]] = []
+    p0_missed: list[dict[str, Any]] = []
+    for item in p0_items:
+        m_tokens = _match_entry(item)
+        if m_tokens:
+            p0_hits.append(
+                {
+                    "id": item["id"],
+                    "priority_rank": item.get("priority_rank") or item["id"],
+                    "title": item["title"],
+                    "matched_tokens": m_tokens[:5],
+                }
+            )
+        else:
+            p0_missed.append(
+                {
+                    "id": item["id"],
+                    "priority_rank": item.get("priority_rank") or item["id"],
+                    "title": item["title"],
+                }
+            )
+
+    p1_hits: list[dict[str, Any]] = []
+    for item in p1_items:
+        m_tokens = _match_entry(item)
+        if m_tokens:
+            p1_hits.append(
+                {
+                    "id": item["id"],
+                    "priority_rank": item.get("priority_rank") or item["id"],
+                    "title": item["title"],
+                    "matched_tokens": m_tokens[:5],
+                }
+            )
+
+    override_reason = str(data.get("highlight_override_reason") or "").strip()
+    if len(p0_items) >= min_p0_hits and len(p0_hits) < min_p0_hits and not override_reason:
+        issue = {
+            "code": "P0_HIGHLIGHT_MISSED",
+            "location": "global",
+            "p0_hits": len(p0_hits),
+            "min_p0_hits": min_p0_hits,
+            "missed_ids": [x["id"] for x in p0_missed],
+            "message": f"主要经历仅命中 {len(p0_hits)}/{len(p0_items)} 条 P0 重点项（要求至少 {min_p0_hits} 条），且未声明 highlight_override_reason",
+        }
+        if strict_focus:
+            hard_fails.append(issue)
+        else:
+            warnings.append(issue)
+
+    metrics = {
+        "p0_total": len(p0_items),
+        "p0_hits": p0_hits,
+        "p0_missed": p0_missed,
+        "p1_hits": p1_hits,
+        "override_reason": override_reason,
+    }
+    return hard_fails, warnings, metrics
+
+
+def _iter_all_resume_fields(data: dict[str, Any]) -> list[tuple[str, str]]:
+    """Yield (location, text) across all work and project fields including company/name/role."""
+    fields: list[tuple[str, str]] = []
+    for sec in ("work_experiences", "project_experiences"):
+        for idx, entry in enumerate(data.get(sec) or []):
+            if not isinstance(entry, dict):
+                continue
+            for key in ("company", "name", "role", "summary"):
+                val = str(entry.get(key) or "").strip()
+                if val:
+                    fields.append((f"{sec}[{idx}].{key}", val))
+            for b_idx, b in enumerate(entry.get("bullets") or []):
+                val = str(b or "").strip()
+                if val:
+                    fields.append((f"{sec}[{idx}].bullets[{b_idx}]", val))
+    return fields
+
+
+def audit_redacted_names(
+    data: dict[str, Any],
+    redacted_names: list[str],
+    greeting_text: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Enforce zero leakage of redacted client/partner names in resume and greeting."""
+    hard_fails: list[dict[str, Any]] = []
+    clean_names = [n.strip() for n in redacted_names if str(n).strip()]
+    if not clean_names:
+        return hard_fails, {"redacted_name_leak_count": 0}
+
+    fields = _iter_all_resume_fields(data)
+    if greeting_text:
+        for line_no, raw_line in enumerate(greeting_text.splitlines(), 1):
+            s = raw_line.strip()
+            if not s or any(skip in s for skip in ("注意避开", "避开未实操", "不写入", "严禁写入")):
+                continue
+            fields.append((f"boss_greeting.txt:L{line_no}", s))
+
+    leak_count = 0
+    for name in clean_names:
+        for loc, text in fields:
+            if keyword_in_text(name, text):
+                leak_count += 1
+                hard_fails.append(
+                    {
+                        "code": "REDACTED_NAME_LEAK",
+                        "location": loc,
+                        "keyword": name,
+                        "message": f"检测到需脱敏客户/合作方名称泄露: '{name}'（请改为行业/规模通用表述）",
+                    }
+                )
+    return hard_fails, {"redacted_name_leak_count": leak_count}
+
+
 def _split_cli_list(raw: str | None) -> list[str]:
     if not raw:
         return []
@@ -644,12 +1295,19 @@ def run_audit(
     guardrails_path: Path = DEFAULT_GUARDRAILS,
     drilldown_files: list[Path] | None = None,
     match_analysis_path: Path | None = None,
+    gap_brief_path: Path | None = None,
     safe_keywords: list[str] | None = None,
     forbidden_keywords: list[str] | None = None,
+    core_anchors: list[str] | None = None,
+    redacted_names: list[str] | None = None,
+    required_employers: list[str] | None = None,
+    focus_highlights_path: Path | None = None,
+    strict_focus: bool = False,
     greeting_path: Path | None = None,
     is_headhunter: bool = False,
     core_company: str | None = None,
     max_total_chars: int = 1650,
+    max_l2_chars: int = 130,
     strict_drilldown_only: bool = False,
 ) -> dict[str, Any]:
     """Run all deterministic audit engines and return structured report dict."""
@@ -658,14 +1316,46 @@ def run_audit(
         raise ValueError("tailored_experience.json 根节点必须为 JSON 对象")
 
     ma_text = ""
+    parsed_core: list[str] = []
     parsed_safe: list[str] = []
     parsed_forbidden: list[str] = []
     if match_analysis_path and match_analysis_path.is_file():
         ma_text = match_analysis_path.read_text(encoding="utf-8")
-        parsed_safe, parsed_forbidden = parse_match_analysis_keywords(ma_text)
+        buckets = parse_match_analysis_keyword_buckets(ma_text)
+        parsed_core = buckets["core_anchors"]
+        parsed_safe = buckets["safe_keywords"]
+        parsed_forbidden = buckets["forbidden_keywords"]
+    elif gap_brief_path and gap_brief_path.is_file():
+        gb = json.loads(gap_brief_path.read_text(encoding="utf-8"))
+        if isinstance(gb, dict):
+            parsed_core = [str(x).strip() for x in (gb.get("core_anchors_to_ensure") or []) if str(x).strip()]
+            parsed_safe = list(parsed_core)
+            parsed_forbidden = [str(x).strip() for x in (gb.get("forbidden_keywords") or []) if str(x).strip()]
 
+    effective_core = core_anchors if core_anchors is not None else parsed_core
     effective_safe = safe_keywords if safe_keywords is not None else parsed_safe
     effective_forbidden = forbidden_keywords if forbidden_keywords is not None else parsed_forbidden
+
+    guard_text = guardrails_path.read_text(encoding="utf-8") if (guardrails_path and guardrails_path.is_file()) else ""
+    if redacted_names is not None:
+        effective_redacted = list(redacted_names)
+    elif guard_text:
+        effective_redacted = parse_redacted_names_from_guardrails(guard_text)
+    else:
+        effective_redacted = []
+
+    if required_employers is not None:
+        effective_required_employers = list(required_employers)
+    elif guard_text:
+        effective_required_employers = parse_required_employers_from_guardrails(guard_text)
+    else:
+        effective_required_employers = []
+
+    effective_focus_path = focus_highlights_path
+    if effective_focus_path is None:
+        sibling_focus = facts_path.parent / "focus_highlights.md"
+        if sibling_focus.is_file():
+            effective_focus_path = sibling_focus
 
     core_index = 0
     if core_company:
@@ -688,7 +1378,9 @@ def run_audit(
     num_fails, num_checked = audit_numeric_claims(data, ref_text)
     hard_fails.extend(num_fails)
 
-    kw_fails, kw_warns, kw_metrics = audit_keywords(data, effective_safe, effective_forbidden)
+    kw_fails, kw_warns, kw_metrics = audit_keywords(
+        data, effective_safe, effective_forbidden, core_anchors=effective_core
+    )
     hard_fails.extend(kw_fails)
     warnings.extend(kw_warns)
 
@@ -697,11 +1389,27 @@ def run_audit(
     warnings.extend(nar_warns)
 
     len_fails, len_warns, len_metrics = audit_lengths(
-        data, core_index=core_index, max_total_chars=max_total_chars
+        data, core_index=core_index, max_total_chars=max_total_chars, max_l2_chars=max_l2_chars
     )
     hard_fails.extend(len_fails)
     warnings.extend(len_warns)
 
+    focus_metrics: dict[str, Any] = {
+        "p0_total": 0,
+        "p0_hits": [],
+        "p0_missed": [],
+        "p1_hits": [],
+        "override_reason": "",
+    }
+    if effective_focus_path and effective_focus_path.is_file():
+        focus_items = parse_focus_highlights(effective_focus_path.read_text(encoding="utf-8"))
+        f_fails, f_warns, focus_metrics = audit_focus_coverage(
+            data, focus_items, strict_focus=strict_focus
+        )
+        hard_fails.extend(f_fails)
+        warnings.extend(f_warns)
+
+    g_text = ""
     greeting_metrics: dict[str, Any] = {"greeting_passed": None}
     if greeting_path:
         g_text = greeting_path.read_text(encoding="utf-8")
@@ -710,6 +1418,12 @@ def run_audit(
         )
         hard_fails.extend(g_fails)
         warnings.extend(g_warns)
+
+    redact_fails, redact_metrics = audit_redacted_names(data, effective_redacted, greeting_text=g_text)
+    hard_fails.extend(redact_fails)
+
+    emp_fails, emp_metrics = audit_required_employers(data, effective_required_employers)
+    hard_fails.extend(emp_fails)
 
     passed = len(hard_fails) == 0
     exit_code = 0 if passed else 2
@@ -726,28 +1440,47 @@ def run_audit(
             "safe_keyword_total": kw_metrics["safe_keyword_total"],
             "safe_keyword_hit_rate": kw_metrics["safe_keyword_hit_rate"],
             "missed_safe_keywords": kw_metrics["missed_safe_keywords"],
+            "core_anchor_hits": kw_metrics["core_anchor_hits"],
+            "core_anchor_total": kw_metrics["core_anchor_total"],
+            "missed_core_anchors": kw_metrics["missed_core_anchors"],
             "forbidden_leak_count": kw_metrics["forbidden_leak_count"],
+            "redacted_name_leak_count": redact_metrics["redacted_name_leak_count"],
             "numeric_tokens_checked": num_checked,
             "unverified_number_count": len(num_fails),
             "buzzword_violation_count": nar_metrics["buzzword_violation_count"],
+            "abstract_prefix_count": nar_metrics["abstract_prefix_count"],
+            "multi_topic_packing_count": nar_metrics["multi_topic_packing_count"],
+            "dual_topic_packing_count": nar_metrics["dual_topic_packing_count"],
+            "obscure_jargon_count": nar_metrics["obscure_jargon_count"],
+            "focus_coverage": focus_metrics,
+            "required_employer_total": emp_metrics["required_employer_total"],
+            "missing_required_employers": emp_metrics["missing_required_employers"],
+            "empty_employer_bullets_count": emp_metrics["empty_employer_bullets_count"],
             "greeting_passed": greeting_metrics["greeting_passed"],
         },
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="简历定制确定性前置硬门禁审计脚本（V2.5）。")
+    parser = argparse.ArgumentParser(description="简历定制确定性前置硬门禁审计脚本（V2.9.2）。")
     parser.add_argument("--input", required=True, help="tailored_experience.json 路径")
     parser.add_argument("--facts", default=str(DEFAULT_FACTS), help="L1 事实总库 work_facts.md 路径")
     parser.add_argument("--guardrails", default=str(DEFAULT_GUARDRAILS), help="红线文件 guardrails.md 路径")
     parser.add_argument("--drilldown-files", nargs="*", default=[], help="本次按需回源的 L2/L3 原文文件路径")
     parser.add_argument("--match-analysis", default=None, help="match_analysis.md 路径")
+    parser.add_argument("--gap-brief", default=None, help="Patch 模式 gap_brief.json 路径（无 match_analysis.md 时使用）")
+    parser.add_argument("--core-anchors", default=None, help="覆盖 Core Anchor 核心锚点词表（逗号/顿号分隔）")
     parser.add_argument("--safe-keywords", default=None, help="覆盖 Safe-to-Echo 词表（逗号/顿号分隔）")
     parser.add_argument("--forbidden-keywords", default=None, help="覆盖 Forbidden 词表（逗号/顿号分隔）")
+    parser.add_argument("--redacted-names", default=None, help="覆盖脱敏禁写客户/合作方名称表（逗号/顿号分隔）")
+    parser.add_argument("--required-employers", default=None, help="覆盖必留完整履历雇主名单（逗号/顿号分隔）")
+    parser.add_argument("--focus-highlights", default=None, help="个人划重点清单 focus_highlights.md 路径")
+    parser.add_argument("--strict-focus", action="store_true", help="将 P0_HIGHLIGHT_MISSED 升级为阻断错误")
     parser.add_argument("--greeting", default=None, help="boss_greeting.txt 路径")
     parser.add_argument("--is-headhunter", action="store_true", help="按猎头岗位规则校验招呼语")
     parser.add_argument("--core-company", default=None, help="核心公司名（默认取第一段工作经历）")
     parser.add_argument("--max-total-chars", type=int, default=1650, help="全篇经历总字数预警上限")
+    parser.add_argument("--max-l2-chars", type=int, default=130, help="L2 精炼条字数预警上限（V2.9.2 默认 130）")
     parser.add_argument("--strict-drilldown-only", action="store_true", help="仅加载显式传入的回源文件")
     parser.add_argument("--json-result", action="store_true", help="输出结构化 JSON 报告")
     args = parser.parse_args(argv)
@@ -756,6 +1489,8 @@ def main(argv: list[str] | None = None) -> int:
     facts_path = Path(args.facts)
     guardrails_path = Path(args.guardrails)
     match_path = Path(args.match_analysis) if args.match_analysis else None
+    gap_brief_path = Path(args.gap_brief) if args.gap_brief else None
+    focus_path = Path(args.focus_highlights) if args.focus_highlights else None
     greeting_path = Path(args.greeting) if args.greeting else None
     drilldowns = [Path(p) for p in args.drilldown_files]
 
@@ -764,6 +1499,8 @@ def main(argv: list[str] | None = None) -> int:
         ("facts", facts_path, True),
         ("guardrails", guardrails_path, False),
         ("match_analysis", match_path, bool(args.match_analysis)),
+        ("gap_brief", gap_brief_path, bool(args.gap_brief)),
+        ("focus_highlights", focus_path, bool(args.focus_highlights)),
         ("greeting", greeting_path, bool(args.greeting)),
     ):
         if required and (p is None or not p.is_file()):
@@ -777,14 +1514,25 @@ def main(argv: list[str] | None = None) -> int:
             guardrails_path=guardrails_path,
             drilldown_files=drilldowns,
             match_analysis_path=match_path,
+            gap_brief_path=gap_brief_path,
             safe_keywords=_split_cli_list(args.safe_keywords) if args.safe_keywords is not None else None,
             forbidden_keywords=_split_cli_list(args.forbidden_keywords)
             if args.forbidden_keywords is not None
             else None,
+            core_anchors=_split_cli_list(args.core_anchors) if args.core_anchors is not None else None,
+            redacted_names=_split_cli_list(args.redacted_names)
+            if args.redacted_names is not None
+            else None,
+            required_employers=_split_cli_list(args.required_employers)
+            if args.required_employers is not None
+            else None,
+            focus_highlights_path=focus_path,
+            strict_focus=args.strict_focus,
             greeting_path=greeting_path,
             is_headhunter=args.is_headhunter,
             core_company=args.core_company,
             max_total_chars=args.max_total_chars,
+            max_l2_chars=args.max_l2_chars,
             strict_drilldown_only=args.strict_drilldown_only,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -796,10 +1544,17 @@ def main(argv: list[str] | None = None) -> int:
     else:
         status = "PASS" if report["passed"] else "FAIL"
         m = report["metrics"]
+        fc = m["focus_coverage"]
+        p0_str = f"{len(fc['p0_hits'])}/{fc['p0_total']}" if fc["p0_total"] else "-"
+        core_str = f"{m['core_anchor_hits']}/{m['core_anchor_total']}" if m["core_anchor_total"] else "-"
         print(
-            f"[{status}] 字数={m['total_chars']} | Safe命中={m['safe_keyword_hits']}/{m['safe_keyword_total']} "
-            f"({m['safe_keyword_hit_rate']:.1%}) | 未核验数字={m['unverified_number_count']} | "
-            f"Forbidden泄露={m['forbidden_leak_count']} | 虚词={m['buzzword_violation_count']}"
+            f"[{status}] 字数={m['total_chars']} | CoreAnchor={core_str} | "
+            f"Safe命中={m['safe_keyword_hits']}/{m['safe_keyword_total']} ({m['safe_keyword_hit_rate']:.1%}) | "
+            f"P0覆盖={p0_str} | 未核验数字={m['unverified_number_count']} | "
+            f"Forbidden泄露={m['forbidden_leak_count']} | 脱敏泄露={m['redacted_name_leak_count']} | "
+            f"缺雇主={len(m['missing_required_employers'])} | "
+            f"虚词={m['buzzword_violation_count']} | 抽象前缀={m['abstract_prefix_count']} | "
+            f"多事打包={m['multi_topic_packing_count']}"
         )
         for hf in report["hard_fails"]:
             print(f"  [HARD_FAIL] {hf['code']} ({hf['location']}): {hf['message']}", file=sys.stderr)

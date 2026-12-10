@@ -1524,7 +1524,7 @@ class JobV25UxEnhancementsTests(unittest.TestCase):
         module = load_viewer_module()
         expected_output_dir = str((ROOT_PATH.parent / "resume_studio" / "04_outputs").resolve())
         self.assertEqual(pathlib.Path(module.DEFAULT_OUTPUT_DIR).resolve(), pathlib.Path(expected_output_dir))
-        for subname in ("constants", "outputs", "annotations", "signals", "dataset", "server"):
+        for subname in ("constants", "outputs", "annotations", "signals", "domains", "matcher", "dataset", "server"):
             self.assertTrue(hasattr(module, subname), f"Facade missing subpackage module: {subname}")
         self.assertIn("<!DOCTYPE html>", module.HTML_PAGE)
 
@@ -1748,6 +1748,234 @@ class JobDomainClassificationTests(unittest.TestCase):
         self.assertIn("createDomainTagElement", table_js)
         csv_js = (web_dir / "js" / "csv.js").read_text(encoding="utf-8")
         self.assertIn('"业务领域"', csv_js)
+
+
+class JobMatchScoringTests(unittest.TestCase):
+    def test_full_position_hard_fails_and_six_char_softening(self):
+        module = load_viewer_module()
+        # 1. Title + duty_opening hardware & AI Gateway trigger Hard Fails (>=2 -> C/SKIP, score<=45, NONE)
+        hw_job = {
+            "job_id": "hf1",
+            "title": "AI+硬件产品经理",
+            "boss_name": "某硬件厂",
+            "company_industry": "智能硬件/消费电子",
+        }
+        hw_det = {
+            "job_id": "hf1",
+            "jd": "岗位职责：负责端侧软硬件融合产品规划与 AI Gateway 算力路由网关设计。\n任职要求：熟悉 NPU 芯片量产与 模型训练。",
+        }
+        res_hw = module.evaluate_job_match(
+            hw_job,
+            hw_det,
+            base_pool={"master_terms": module.matcher._COLD_START_TEMPLATE_TERMS, "candidates": [], "has_masters": False},
+        )
+        self.assertEqual(res_hw["grade"], "C")
+        self.assertEqual(res_hw["route_tier"], "SKIP")
+        self.assertEqual(res_hw["best_template"], "NONE")
+        self.assertLessEqual(res_hw["score"], 45)
+        self.assertGreaterEqual(len(res_hw["hard_fails"]), 2)
+
+        # 2. 6-char softening in req_main exempts optional items (优先/加分/更佳)
+        soft_job = {
+            "job_id": "soft1",
+            "title": "AI应用产品经理",
+            "boss_name": "某软件公司",
+            "company_industry": "计算机软件",
+        }
+        soft_det = {
+            "job_id": "soft1",
+            "jd": "岗位职责：负责企业级智能体 Agent Workflow、RAG 知识库问答与大模型评测集建设。\n任职要求：具备从0到1 SaaS落地经验；熟悉 PyTorch 模型微调优先，有 SQL 经验加分。",
+        }
+        res_soft = module.evaluate_job_match(
+            soft_job,
+            soft_det,
+            base_pool={"master_terms": module.matcher._COLD_START_TEMPLATE_TERMS, "candidates": [], "has_masters": False},
+        )
+        self.assertEqual(res_soft["hard_fails"], [])
+        self.assertEqual(res_soft["best_template"], "M1")
+        self.assertGreaterEqual(res_soft["score"], 75)
+
+    def test_c_end_marketing_agent_routes_to_m3_not_m2(self):
+        module = load_viewer_module()
+        job = {
+            "job_id": "c_mkt_1",
+            "title": "C端海外营销Agent产品经理",
+            "boss_name": "出海文娱科技",
+            "company_industry": "社交网络与媒体",
+            "skills": "C端产品 | AI产品 | AIGC",
+        }
+        det = {
+            "job_id": "c_mkt_1",
+            "jd": "岗位职责：负责海外短视频剪辑与内容创作营销Agent工具体验，提升C端用户增长 DAU 与留存转化，需跨团队协作推动音视频多模态生图落地。\n任职要求：1-3年以上消费级AIGC产品经验，产品感强。",
+        }
+        res = module.evaluate_job_match(
+            job,
+            det,
+            base_pool={"master_terms": module.matcher._COLD_START_TEMPLATE_TERMS, "candidates": [], "has_masters": False},
+        )
+        self.assertEqual(res["best_template"], "M3", f"Expected M3 for C-end AIGC agent, got {res}")
+        self.assertGreater(res["template_scores"]["M3"], res["template_scores"]["M2"])
+        self.assertEqual(res["recommended_base_source"], "cold_start")
+
+    def test_select_best_patch_base_prefers_overlap_and_skips_redacted_history(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base_dir = root / "base_resumes"
+            out_dir = root / "04_outputs"
+            base_dir.mkdir()
+            out_dir.mkdir()
+
+            m1_json = {
+                "target_role": "AI应用产品经理",
+                "work_experiences": [{"company": "甲公司", "role": "AI产品经理", "period": "2022-2026", "summary": "负责大模型Agent", "bullets": ["搭建RAG与Workflow评测集"]}],
+                "project_experiences": [],
+            }
+            (base_dir / "M1.json").write_text(json.dumps(m1_json, ensure_ascii=False), encoding="utf-8")
+            (base_dir / "manifest.json").write_text(
+                json.dumps({"masters": {"M1": {"json_path": "M1.json", "domains": ["Agent/AI平台"]}}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            # High-overlap clean history output
+            clean_dir = out_dir / "20261208_好公司_AI产品_aaaa1111"
+            clean_dir.mkdir()
+            clean_json = {
+                "job_id": "target_hist_1",
+                "target_role": "在线教育AI产品经理",
+                "work_experiences": [
+                    {
+                        "company": "小鹅通",
+                        "role": "产品经理",
+                        "period": "2020-2022",
+                        "summary": "在线教育Agent与Workflow",
+                        "bullets": ["负责大模型RAG知识库问答与Badcase评测，提升DAU与商业化"],
+                    }
+                ],
+                "project_experiences": [],
+            }
+            (clean_dir / "tailored_experience.json").write_text(json.dumps(clean_json, ensure_ascii=False), encoding="utf-8")
+            (clean_dir / "jd_snapshot.json").write_text(
+                json.dumps({"job_id": "target_hist_1", "title": "在线教育AI产品", "company_industry": "在线教育"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            # Leaked history output (contains dummy redacted client name) must be filtered out
+            leaked_dir = out_dir / "20261209_泄密目录_bbbb2222"
+            leaked_dir.mkdir()
+            leaked_json = {
+                "job_id": "leaked_1",
+                "target_role": "AI产品经理",
+                "work_experiences": [{"company": "甲公司", "role": "PM", "period": "2022", "summary": "服务SecretClientName", "bullets": ["Agent Workflow RAG 评测"]}],
+                "project_experiences": [],
+            }
+            (leaked_dir / "tailored_experience.json").write_text(json.dumps(leaked_json, ensure_ascii=False), encoding="utf-8")
+
+            pool = module.matcher.load_base_candidates(
+                base_resumes_dir=base_dir,
+                outputs_dir=out_dir,
+                redacted_names=["SecretClientName"],
+            )
+            paths = [c["display_path"] for c in pool["candidates"]]
+            self.assertFalse(any("泄密目录" in p for p in paths))
+            self.assertTrue(any("好公司" in p for p in paths))
+
+            chosen, src = module.select_best_patch_base(
+                ["Agent", "Workflow", "RAG", "在线教育", "商业化"],
+                "M1",
+                ["在线教育"],
+                pool,
+                job_id="target_hist_1",
+            )
+            self.assertEqual(src, "history")
+            self.assertIn("好公司", chosen)
+
+    def test_api_data_returns_matches_artifacts_returns_patch_note_and_ui_markers(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            out_dir = root / "04_outputs"
+            res_dir.mkdir()
+            out_dir.mkdir()
+
+            jobs = [
+                {
+                    "job_id": "m_job_1",
+                    "title": "AI智能体产品经理",
+                    "boss_name": "好未来教育",
+                    "company_industry": "在线教育",
+                    "skills": "Agent | RAG | 在线教育",
+                }
+            ]
+            details = [
+                {
+                    "job_id": "m_job_1",
+                    "jd": "岗位职责：负责在线教育领域大模型智能体 Agent Workflow、RAG 知识库及 Badcase 评测指标体系建设，推进 0-1 落地。",
+                }
+            ]
+            (res_dir / "boss_jobs_20261209_1000.json").write_text(
+                json.dumps({"keyword": "AI", "city": "深圳", "jobs": jobs}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (res_dir / "boss_details_20261209_1000.json").write_text(
+                json.dumps(details, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            patch_dir = out_dir / "20261209_好未来_AIPM_m_job_1"
+            patch_dir.mkdir()
+            (patch_dir / "jd_snapshot.json").write_text(json.dumps({"job_id": "m_job_1"}), encoding="utf-8")
+            (patch_dir / "resume.pdf").write_bytes(b"%PDF-1.4")
+            (patch_dir / "boss_greeting.txt").write_text("【风格 A】\n开场白", encoding="utf-8")
+            (patch_dir / "patch_note.md").write_text("# 增量微调记录\n- 修改2条", encoding="utf-8")
+
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(res_dir), output_dir=str(out_dir))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            try:
+                with urlopen(f"http://127.0.0.1:{port}/api/data?jobs=boss_jobs_20261209_1000.json", timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("matches", data)
+                m = data["matches"]["m_job_1"]
+                self.assertIn(m["best_template"], ("M1", "M2", "M3"))
+                self.assertIn(m["route_tier"], ("DIRECT_SEND", "PATCH_REUSE", "FULL_TAILOR"))
+                self.assertIn("template_scores", m)
+                self.assertIn("sub_scores", m)
+
+                with urlopen(f"http://127.0.0.1:{port}/api/data?jobs=boss_jobs_20261209_1000.json&mode=pool", timeout=5) as resp_p:
+                    pool_data = json.loads(resp_p.read().decode("utf-8"))
+                self.assertIn("matches", pool_data)
+                self.assertIn("m_job_1", pool_data["matches"])
+
+                with urlopen(f"http://127.0.0.1:{port}/api/output-artifacts?job_id=m_job_1", timeout=5) as resp_a:
+                    art = json.loads(resp_a.read().decode("utf-8"))
+                self.assertEqual(art["match_analysis"], "")
+                self.assertIn("增量微调记录", art["patch_note"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        web_dir = ROOT_PATH / "scripts" / "viewer" / "web"
+        index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+        for marker in (
+            'id="matchTemplateFilterBox"',
+            'id="matchTierFilterBox"',
+            'value="match_desc"',
+            'id="modalJumpMatch"',
+        ):
+            self.assertIn(marker, index_html)
+        modal_js = (web_dir / "js" / "modal-detail.js").read_text(encoding="utf-8")
+        for marker in ("modalMatchCard", "renderModalMatchCardContent", "复制微调指令", "复制全定制指令", "仅生成招呼语"):
+            self.assertIn(marker, modal_js)
+        table_js = (web_dir / "js" / "table.js").read_text(encoding="utf-8")
+        for marker in ("match-badge-direct", "match-badge-patch", "match-badge-full", "match-badge-skip"):
+            self.assertIn(marker, table_js)
+        csv_js = (web_dir / "js" / "csv.js").read_text(encoding="utf-8")
+        for col in ('"match_score"', '"best_template"', '"route_tier"', '"missing_keywords"'):
+            self.assertIn(col, csv_js)
 
 
 if __name__ == "__main__":

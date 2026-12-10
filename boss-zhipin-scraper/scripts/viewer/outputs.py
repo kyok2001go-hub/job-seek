@@ -104,6 +104,7 @@ def scan_output_directory(outputs_dir=DEFAULT_OUTPUT_DIR):
             "updated_at": _format_mtime(latest_mtime),
             "has_greeting": os.path.isfile(os.path.join(folder_path, "boss_greeting.txt")),
             "has_match_analysis": os.path.isfile(os.path.join(folder_path, "match_analysis.md")),
+            "has_patch_note": os.path.isfile(os.path.join(folder_path, "patch_note.md")),
         })
 
     # 将仅有 prefix8 与已有完整 job_id 的同一岗位归并（例如旧目录缺 jd_snapshot.json 时）
@@ -139,6 +140,7 @@ def scan_output_directory(outputs_dir=DEFAULT_OUTPUT_DIR):
             "folders": [x["dir_name"] for x in group_items],
             "has_greeting": newest["has_greeting"],
             "has_match_analysis": newest["has_match_analysis"],
+            "has_patch_note": newest["has_patch_note"],
             "updated_at": newest["updated_at"],
         }
         if resolved_job_id:
@@ -437,5 +439,6 @@ def read_output_artifacts(outputs_dir, job_id="", dir_name=""):
         "updated_at": rec.get("updated_at", "") if rec else "",
         "boss_greeting": _read_whitelisted_text(resolved_path, "boss_greeting.txt"),
         "match_analysis": _read_whitelisted_text(resolved_path, "match_analysis.md"),
+        "patch_note": _read_whitelisted_text(resolved_path, "patch_note.md"),
     }
 

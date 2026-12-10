@@ -110,6 +110,12 @@ export function renderStats() {
     items.push(["A 级高价值", `${tierACount} 条`]);
     items.push(["风险红旗", `${flaggedCount} 条`]);
   }
+  const hasMatches = state.filteredRows.some(r => r.match !== null);
+  if (hasMatches) {
+    const directCnt = state.filteredRows.filter(r => r.matchTier === "DIRECT_SEND").length;
+    const patchCnt = state.filteredRows.filter(r => r.matchTier === "PATCH_REUSE").length;
+    items.push(["直投 / 微调", `${directCnt} / ${patchCnt} 条`]);
+  }
   items.push(["已标星", `${starredCount} 条`]);
   items.push(["待投递 / 已投递", `${todoCount} / ${appliedCount} 条`]);
   if (ignoredCount > 0) {
@@ -197,6 +203,7 @@ export function renderTable() {
   const columns = [
     { key: "select", label: "选岗" },
     { key: "signal", label: "有效性" },
+    { key: "match", label: "母版匹配" },
     { key: "diff_scraped", label: "变更状态 / 抓取时间" },
     { key: "resume_file", label: "简历文件" },
     { key: "title", label: "岗位名称（title）" },
@@ -311,6 +318,44 @@ export function renderTable() {
       tdSig.textContent = "-";
     }
     tr.appendChild(tdSig);
+
+    // 2.5 离线母版匹配与路由档位
+    const tdMatch = document.createElement("td");
+    if (row.match) {
+      const m = row.match;
+      const mWrap = document.createElement("div");
+      mWrap.className = "match-cell";
+      const badge = document.createElement("span");
+      const tier = m.route_tier || "PATCH_REUSE";
+      if (tier === "DIRECT_SEND") {
+        badge.className = "match-badge match-badge-direct";
+        badge.textContent = `${m.score}分 · ${m.best_template}直投`;
+      } else if (tier === "PATCH_REUSE") {
+        badge.className = "match-badge match-badge-patch";
+        badge.textContent = `${m.score}分 · ${m.best_template}微调`;
+      } else if (tier === "FULL_TAILOR") {
+        badge.className = "match-badge match-badge-full";
+        badge.textContent = `${m.score}分 · 需全定制`;
+      } else {
+        badge.className = "match-badge match-badge-skip";
+        const hfCnt = Array.isArray(m.hard_fails) ? m.hard_fails.length : 0;
+        badge.textContent = hfCnt ? `C级跳过（${hfCnt}硬伤）` : "C级跳过";
+      }
+      const ts = m.template_scores || {};
+      const sub = m.sub_scores || {};
+      const missStr = Array.isArray(m.missing_keywords) && m.missing_keywords.length
+        ? m.missing_keywords.join("、")
+        : "无";
+      const hfStr = Array.isArray(m.hard_fails) && m.hard_fails.length
+        ? m.hard_fails.join("、")
+        : "无";
+      badge.title = `M1=${ts.M1 ?? "-"} / M2=${ts.M2 ?? "-"} / M3=${ts.M3 ?? "-"} | 原型${sub.archetype ?? 0} + 词覆盖${sub.keywords ?? 0} + 行业${sub.domain ?? 0} | 缺口词: ${missStr} | 硬门槛: ${hfStr}`;
+      mWrap.appendChild(badge);
+      tdMatch.appendChild(mWrap);
+    } else {
+      tdMatch.textContent = "-";
+    }
+    tr.appendChild(tdMatch);
 
     // 3. 变更状态 / 抓取时间（合并列上下展示）
     const tdDiffScraped = document.createElement("td");

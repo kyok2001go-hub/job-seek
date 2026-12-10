@@ -47,3 +47,9 @@ description: "阶段一建库专用 Skill：从 resume_studio/01_raw_materials �
      - `resume_studio/02_career_base/guardrails.md`（明确不可变层 Hard Facts、可优化层 Framing、脱敏名单与红线禁令）
      - `resume_studio/02_career_base/deep_cases/*.md`（如有自动起草或更新的高证据密度专题案例）
    - 汇报已沉淀的公司段数、项目卡片数、`deep_cases/` 案例数、仍保留 `needs_proof` 的条目数，并提示用户可随时使用 `定制简历 <job_id>` 进入日常定制。
+
+## `focus_highlights.md` 划重点单卡维护规范（V2.9.2）
+当用户基于事实总库新增、拆分或修订 `resume_studio/02_career_base/focus_highlights.md` 的 `[A-1]..[G-n]` 单事卡片时：
+1. **柔性参考表达方法**：编写或优化 **`标准底稿（输出基准）`** 字段时，可柔性参考 `resume_studio/03_prompts/简历表达方法.md`（7 大 STAR 句式模板、PM 高辨识度动词与标点省词、5 维量化不造数与去黑话对照）；若某项经历用平实大白话表达更自然准确，以自然语义为先，禁止为硬套模板导致表达走形。
+2. **其余字段务实优先**：`对应内容概述`（L1.5 详细功能与证据清单）与 `微调说明` 以事实完整和方便溯源为准，不强求套用表达方法。
+3. **人工审阅与手改直接生效**：`focus_highlights.md` 定稿或调整后，用户可随时审阅并手动修改保存，下游脚本与写稿 Skill 实时读取最新版本；若手工修改中引入了**全新量化数字或事实边界**，须先确认同步写入 `work_facts.md`，确保通过 `audit_resume.py` 数字核验。

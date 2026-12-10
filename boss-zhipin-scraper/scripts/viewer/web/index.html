@@ -181,6 +181,32 @@
             <div class="multi-filter-list" id="signalFilterList"></div>
           </div>
         </div>
+        <div class="multi-filter" id="matchTemplateFilterBox">
+          <button type="button" class="multi-filter-btn" id="matchTemplateFilterBtn" aria-haspopup="true" aria-expanded="false">推荐母版：全部 ▾</button>
+          <div class="multi-filter-menu" id="matchTemplateFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选推荐母版（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="matchTemplateSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="matchTemplateClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="matchTemplateFilterList"></div>
+          </div>
+        </div>
+        <div class="multi-filter" id="matchTierFilterBox">
+          <button type="button" class="multi-filter-btn" id="matchTierFilterBtn" aria-haspopup="true" aria-expanded="false">投递档位：全部 ▾</button>
+          <div class="multi-filter-menu" id="matchTierFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选投递档位（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="matchTierSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="matchTierClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="matchTierFilterList"></div>
+          </div>
+        </div>
         <select class="filter-select" id="starFilter" aria-label="标星状态筛选">
           <option value="">标星：全部</option>
           <option value="starred">仅看已标星 ★</option>
@@ -219,6 +245,7 @@
           <option value="priority_asc">优先级：1 → 3</option>
           <option value="scraped_desc">抓取时间：从新到旧</option>
           <option value="signal_desc">有效性评分：从高到低</option>
+          <option value="match_desc">母版匹配分：从高到低</option>
           <option value="min_desc">最低薪资：从高到低</option>
           <option value="min_asc">最低薪资：从低到高</option>
           <option value="max_desc">最高薪资：从高到低</option>
@@ -329,6 +356,7 @@
       </div>
       <div class="modal-tabs" id="modalTabs" role="tablist">
         <button type="button" class="modal-tab active" id="modalTabJd" role="tab" aria-selected="true">职位详情（JD）</button>
+        <button type="button" class="modal-tab modal-tab-jump modal-tab-match" id="modalJumpMatch" title="定位到离线匹配诊断">匹配诊断</button>
         <button type="button" class="modal-tab modal-tab-jump modal-tab-signal" id="modalJumpSignal" title="定位到岗位有效性诊断">有效性诊断</button>
         <button type="button" class="modal-tab modal-tab-jump modal-tab-note" id="modalJumpNote" title="定位到我的备注">备注</button>
         <span class="modal-tab-divider" aria-hidden="true"></span>

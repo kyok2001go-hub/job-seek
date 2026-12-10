@@ -636,3 +636,47 @@ tbody td.col-sticky-star {
   background: #f1f5f9;
   color: #475569;
 }
+
+/* 离线母版匹配胶囊 */
+.match-cell {
+  display: flex;
+  align-items: center;
+  min-width: 112px;
+}
+
+.match-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.match-badge-direct {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+}
+
+.match-badge-patch {
+  background: #dbeafe;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.match-badge-full {
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+  border: 1px solid #f5d896;
+}
+
+.match-badge-skip {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #cbd5e1;
+}

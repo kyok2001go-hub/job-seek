@@ -193,6 +193,7 @@ el.importJobsInput.addEventListener("change", async (e) => {
     state.compareFile = "";
     state.signals = {};
     state.domains = {};
+    state.matches = {};
     state.diff = {};
     state.missingJobs = [];
     state.annotations = loadLocalAnnotations();
@@ -220,6 +221,7 @@ el.importDetailsInput.addEventListener("change", async (e) => {
     state.detailsFile = `${file.name}（本地导入）`;
     state.signals = {};
     state.domains = {};
+    state.matches = {};
     state.diff = {};
     rebuildMergedRows();
     renderMetaStrip();
@@ -396,6 +398,7 @@ el.modalTabJd.addEventListener("click", () => {
   state.activeModalTab = "jd";
   renderActiveModalTab();
 });
+el.modalJumpMatch.addEventListener("click", () => jumpToModalJdSection("modalMatchCard"));
 el.modalJumpSignal.addEventListener("click", () => jumpToModalJdSection("modalSignalCard"));
 el.modalJumpNote.addEventListener("click", () => jumpToModalJdSection("modalNoteCard"));
 el.modalTabGreeting.addEventListener("click", () => {

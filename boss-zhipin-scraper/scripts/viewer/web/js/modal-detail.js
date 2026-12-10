@@ -1,7 +1,22 @@
-import { priorityClassName, safeHttpUrl, splitTags, statusClassName } from "./constants.js";
+import {
+  MATCH_TEMPLATE_LABELS,
+  MATCH_TIER_LABELS,
+  priorityClassName,
+  safeHttpUrl,
+  splitTags,
+  statusClassName,
+} from "./constants.js";
 import { renderModalOutputTab } from "./modal-artifacts.js";
 import { openNoteModal } from "./modals-action.js";
-import { createDomainTagElement, el, getAnnotation, getOutputInfo, rowJobId, state } from "./state.js";
+import {
+  copyTextWithFallback,
+  createDomainTagElement,
+  el,
+  getAnnotation,
+  getOutputInfo,
+  rowJobId,
+  state,
+} from "./state.js";
 import { makeActiveCell, makeDiffBadge } from "./table.js";
 
 export function syncModalAnnotationControls(row) {
@@ -100,6 +115,18 @@ export function syncModalTabsUI(row) {
     btn.setAttribute("aria-selected", String(isActive));
   }
 
+  if (el.modalJumpMatch) {
+    if (row && row.match) {
+      const m = row.match;
+      el.modalJumpMatch.textContent = m.best_template === "NONE" ? `C级 · ${m.score}分` : `${m.score}分 · ${m.best_template}`;
+      el.modalJumpMatch.className = `modal-tab modal-tab-jump modal-tab-match match-tier-${m.route_tier || "SKIP"}`;
+      el.modalJumpMatch.title = `定位到离线匹配诊断（${m.route_label || ""}）`;
+    } else {
+      el.modalJumpMatch.textContent = "匹配诊断";
+      el.modalJumpMatch.className = "modal-tab modal-tab-jump modal-tab-match";
+      el.modalJumpMatch.title = "定位到离线匹配诊断";
+    }
+  }
   if (el.modalJumpSignal) {
     if (row && row.signal) {
       el.modalJumpSignal.textContent = `${row.signal.tier} 级 · ${row.signal.score} 分`;
@@ -269,12 +296,158 @@ export function openModal(filteredIdx) {
   document.body.classList.add("modal-open");
 }
 
+export function renderModalMatchCardContent(container, row) {
+  container.textContent = "";
+  const m = row && row.match;
+  if (!m) {
+    const note = document.createElement("div");
+    note.className = "jd-missing";
+    note.textContent = "离线导入模式下暂未生成母版匹配诊断（通过 job_viewer.py 本地服务加载可查看完整评分与一键指令）。";
+    container.appendChild(note);
+    return;
+  }
+
+  const card = document.createElement("div");
+  card.className = "match-card";
+
+  const head = document.createElement("div");
+  head.className = "match-card-head";
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "signal-card-title";
+  titleWrap.appendChild(document.createTextNode("离线匹配诊断卡"));
+
+  const tier = m.route_tier || "PATCH_REUSE";
+  const badgeCls = tier === "DIRECT_SEND"
+    ? "match-badge-direct"
+    : (tier === "PATCH_REUSE" ? "match-badge-patch" : (tier === "FULL_TAILOR" ? "match-badge-full" : "match-badge-skip"));
+  const badge = document.createElement("span");
+  badge.className = `match-badge ${badgeCls}`;
+  badge.textContent = `${m.grade || "B"}级 · ${m.score ?? 0}分 · ${m.route_label || MATCH_TIER_LABELS[tier] || tier}`;
+  titleWrap.appendChild(badge);
+
+  const tplLabel = document.createElement("span");
+  tplLabel.className = "sub-text";
+  tplLabel.style.margin = "0";
+  tplLabel.textContent = `推荐母版：${m.best_template_label || MATCH_TEMPLATE_LABELS[m.best_template] || m.best_template}`;
+  titleWrap.appendChild(tplLabel);
+  head.appendChild(titleWrap);
+
+  const cmdBar = document.createElement("div");
+  cmdBar.className = "match-cmd-bar";
+  const jid = rowJobId(row);
+  if (jid) {
+    const patchBtn = document.createElement("button");
+    patchBtn.type = "button";
+    patchBtn.className = "btn btn-sm btn-primary";
+    patchBtn.textContent = "复制微调指令";
+    patchBtn.addEventListener("click", () => {
+      const baseArg = m.recommended_base ? ` --base "${m.recommended_base}"` : "";
+      copyTextWithFallback(`微调简历 ${jid}${baseArg}`, `已复制微调指令（${jid.slice(0, 8)}）`);
+    });
+    cmdBar.appendChild(patchBtn);
+
+    const fullBtn = document.createElement("button");
+    fullBtn.type = "button";
+    fullBtn.className = "btn btn-sm";
+    fullBtn.textContent = "复制全定制指令";
+    fullBtn.addEventListener("click", () => {
+      copyTextWithFallback(`定制简历 ${jid}`, `已复制全定制指令（${jid.slice(0, 8)}）`);
+    });
+    cmdBar.appendChild(fullBtn);
+
+    if (tier === "DIRECT_SEND") {
+      const greetBtn = document.createElement("button");
+      greetBtn.type = "button";
+      greetBtn.className = "btn btn-sm";
+      greetBtn.textContent = "复制招呼语指令";
+      greetBtn.title = `建议直接上传 ${m.best_template} 母版 PDF，仅生成破冰招呼语`;
+      greetBtn.addEventListener("click", () => {
+        copyTextWithFallback(`仅生成招呼语 ${jid}`, `已复制招呼语指令（推荐直投 ${m.best_template} 母版）`);
+      });
+      cmdBar.appendChild(greetBtn);
+    }
+  }
+  head.appendChild(cmdBar);
+  card.appendChild(head);
+
+  if (m.reason) {
+    const reasonEl = document.createElement("div");
+    reasonEl.className = "match-reason-line";
+    reasonEl.textContent = m.reason;
+    card.appendChild(reasonEl);
+  }
+
+  const tplScores = m.template_scores || {};
+  const sub = m.sub_scores || {};
+  const tplGrid = document.createElement("div");
+  tplGrid.className = "match-tpl-grid";
+  for (const tid of ["M1", "M2", "M3"]) {
+    const pill = document.createElement("div");
+    const isBest = m.best_template === tid;
+    pill.className = `match-tpl-pill${isBest ? " is-best" : ""}`;
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = MATCH_TEMPLATE_LABELS[tid] || tid;
+    const valSpan = document.createElement("strong");
+    valSpan.textContent = `${tplScores[tid] ?? "-"} 分`;
+    pill.append(nameSpan, valSpan);
+    tplGrid.appendChild(pill);
+  }
+  const dimPill = document.createElement("div");
+  dimPill.className = "match-tpl-pill match-dim-pill";
+  dimPill.textContent = `维度：原型 ${sub.archetype ?? 0}/40 · 词覆盖 ${sub.keywords ?? 0}/30 · 行业 ${sub.domain ?? 0}/20 · 惩罚 ${sub.penalty ?? 0}`;
+  tplGrid.appendChild(dimPill);
+  card.appendChild(tplGrid);
+
+  if (Array.isArray(m.hard_fails) && m.hard_fails.length) {
+    const hfBar = document.createElement("div");
+    hfBar.className = "match-hardfail-bar";
+    hfBar.textContent = `Hard Fail 预警：${m.hard_fails.join(" · ")}`;
+    card.appendChild(hfBar);
+  }
+
+  const detailMeta = document.createElement("div");
+  detailMeta.className = "match-detail-meta";
+  const missList = Array.isArray(m.missing_keywords) ? m.missing_keywords : [];
+  const fbList = Array.isArray(m.forbidden_hits) ? m.forbidden_hits : [];
+  const missSpan = document.createElement("span");
+  missSpan.textContent = `合法缺口词：${missList.length ? missList.join("、") : "无（核心词全覆盖）"}`;
+  detailMeta.appendChild(missSpan);
+
+  const fbSpan = document.createElement("span");
+  fbSpan.textContent = `Forbidden 隔离提醒：${fbList.length ? fbList.join("、") : "无"}`;
+  detailMeta.appendChild(fbSpan);
+
+  const srcLabels = { master: "固定母版", history: "历史已过审成稿", cold_start: "冷启动原型兜底" };
+  const baseSpan = document.createElement("span");
+  baseSpan.className = "match-base-path";
+  const srcText = srcLabels[m.recommended_base_source] || m.recommended_base_source || "兜底";
+  baseSpan.textContent = `复用底稿(${srcText})：${m.recommended_base || "母版尚未生成（将按原型冷启动兜底）"}`;
+  detailMeta.appendChild(baseSpan);
+
+  if (tier === "DIRECT_SEND" && m.best_template && m.best_template !== "NONE") {
+    const directTip = document.createElement("span");
+    directTip.className = "match-direct-tip";
+    directTip.textContent = `建议直接上传 ${m.best_template} 母版 PDF，无需重写整份简历`;
+    detailMeta.appendChild(directTip);
+  }
+
+  card.appendChild(detailMeta);
+  container.appendChild(card);
+}
+
 export function renderModalJdBody(row) {
   const j = row.job;
   const d = row.detail;
 
   // 弹窗主体
   el.modalBody.textContent = "";
+
+  // 0. 离线匹配诊断卡（置于 JD 之前，保持 JD -> 福利 -> 有效性 -> Diff -> 备注 -> 原始字段既有相对顺序）
+  const matchSec = document.createElement("div");
+  matchSec.className = "modal-section";
+  matchSec.id = "modalMatchCard";
+  renderModalMatchCardContent(matchSec, row);
+  el.modalBody.appendChild(matchSec);
 
   // 1. JD 正文（标题行内附技能标签，超出省略，hover 气泡显示全部）
   const jdSec = document.createElement("div");

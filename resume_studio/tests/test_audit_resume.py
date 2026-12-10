@@ -288,7 +288,7 @@ class AuditResumeTests(unittest.TestCase):
             self.assertEqual(leaked_tag_kws, ["SQL"])
 
             good_greeting = """【风格 A：业务成果直给版】
-9年B端AI产品｜主导12+大模型应用0-1，服务OPPO等32家电子制造生态租户，搭9大看板与四步Onboarding并带7人团队两年40版本零延期。可将这套B端AI落地与跨部门赋能经验复用在贵司内部平台推广上，随时沟通。
+9年B端AI产品｜主导12+大模型应用0-1，服务32家电子制造生态租户，搭9大看板与四步Onboarding并带7人团队两年40版本零延期。可将这套B端AI落地与跨部门赋能经验复用在贵司内部平台推广上，随时沟通。
 【风格 B：专业简练破冰版】
 4年AI矩阵0-1实战｜主导RAG问答与Workflow调优，服务32家企业租户并落地7天旗舰版试用漏斗。可将企业级AI知识库落地与培训赋能经验用于贵司内部AI标杆业务单元建设，方便进一步交流吗？
 【BOSS 在线微简历 / 技能标签同步建议】
@@ -388,6 +388,547 @@ class AuditResumeTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 rc1 = ar.main(["--input", str(root / "not_exists.json")])
             self.assertEqual(rc1, 1)
+
+    def test_redacted_client_names_trigger_hard_fail_in_resume_and_greeting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            guard_text = """# Redlines
+## 三、脱敏与实名展示规则
+- **简历禁写客户/合作方名称（脱敏名单）**：`某客户A`、`AlphaCorp`
+"""
+            res_leak = _make_resume(bullets_0=["**AI应用矩阵**：落地RAG问答，服务某客户A等32家企业租户。"])
+            bad_greeting = """【风格 A：业务成果直给版】
+9年B端AI产品｜主导12+大模型应用0-1，服务AlphaCorp等32家企业租户并带7人团队两年40版本零延期，可快速复制至贵司平台推进落地。
+"""
+            inp, facts, guard, _, gp = _write_base_files(
+                root,
+                resume_data=res_leak,
+                greeting=bad_greeting,
+            )
+            guard.write_text(guard_text, encoding="utf-8")
+            parsed = ar.parse_redacted_names_from_guardrails(guard_text)
+            self.assertEqual(parsed, ["某客户A", "AlphaCorp"])
+
+            rep_fail = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                greeting_path=gp,
+                strict_drilldown_only=True,
+            )
+            self.assertFalse(rep_fail["passed"])
+            self.assertEqual(rep_fail["exit_code"], 2)
+            self.assertEqual(rep_fail["metrics"]["redacted_name_leak_count"], 2)
+            leak_kws = {hf["keyword"] for hf in rep_fail["hard_fails"] if hf["code"] == "REDACTED_NAME_LEAK"}
+            self.assertEqual(leak_kws, {"某客户A", "AlphaCorp"})
+
+            res_clean = _make_resume(bullets_0=["**AI应用矩阵**：落地RAG问答，服务头部制造企业等32家企业租户。"])
+            clean_greeting = """【风格 A：业务成果直给版】
+9年B端AI产品｜主导12+大模型应用0-1，服务头部制造企业等32家企业租户并带7人团队两年40版本零延期，可快速复制至贵司平台推进落地。
+"""
+            inp.write_text(json.dumps(res_clean, ensure_ascii=False), encoding="utf-8")
+            gp.write_text(clean_greeting, encoding="utf-8")
+            rep_ok = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                greeting_path=gp,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_ok["passed"])
+            self.assertEqual(rep_ok["exit_code"], 0)
+            self.assertEqual(rep_ok["metrics"]["redacted_name_leak_count"], 0)
+
+    def test_v28_core_anchor_100_percent_without_natural_echo_80_quota(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ma_text = """
+### 三桶关键词双轨映射规划表（V2.8）
+| 关键词桶 | ✅ Core Anchor（必命中） | 💬 Natural Echo（自然附着） | ⛔ Forbidden（严禁写入） |
+| :--- | :--- | :--- | :--- |
+| `domain` | `企业知识库` | `数字化培训`、`产教融合` | `芯片量产` |
+| `tech` | `Workflow`、`RAG` | `Prompt`、`多模态`、`敏捷迭代` | `SQL` |
+| `bonus` | `0-1` | `跨团队协同` | `底层训练框架` |
+"""
+            res_ok = _make_resume(
+                bullets_0=[
+                    "**企业知识库 AI 应用从0到1（0-1）**：围绕技术文档检索需求，搭建 Workflow 与 RAG 问答助手，交付 100 门课程并服务 32 家租户。"
+                ]
+            )
+            inp, facts, guard, ma_p, _ = _write_base_files(root, resume_data=res_ok, ma_text=ma_text)
+            rep_ok = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                match_analysis_path=ma_p,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_ok["passed"])
+            self.assertEqual(rep_ok["metrics"]["core_anchor_hits"], 4)
+            self.assertEqual(rep_ok["metrics"]["core_anchor_total"], 4)
+            self.assertLess(rep_ok["metrics"]["safe_keyword_hit_rate"], 0.80)
+
+            res_miss = _make_resume(
+                bullets_0=[
+                    "**企业知识库应用从0到1（0-1）**：搭建 Workflow 流程并上线 100 门课程，服务 32 家租户。"
+                ]
+            )
+            inp.write_text(json.dumps(res_miss, ensure_ascii=False), encoding="utf-8")
+            rep_fail = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                match_analysis_path=ma_p,
+                strict_drilldown_only=True,
+            )
+            self.assertFalse(rep_fail["passed"])
+            self.assertIn("CORE_ANCHOR_MISSED", {hf["code"] for hf in rep_fail["hard_fails"]})
+            self.assertEqual(rep_fail["metrics"]["missed_core_anchors"], ["RAG"])
+
+    def test_v28_abstract_prefix_detected_warning_without_false_positive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res = _make_resume(
+                bullets_0=[
+                    "**跨线抽象与降级策略**：针对课程体系调整，完成 100 门课程权限重构。",
+                    "**需求优先级与从0到1（0-1）**：梳理 32 家租户工单并完成系统重构。",
+                    "**大模型（LLM）AI产品从0到1（0-1）**：针对企业知识库检索痛点，上线文档问答并服务 32 家租户。",
+                    "**内容平台四层解耦与独立有效期**：针对多处引用权益紊乱，落地解耦模型与 100 门课程体系。",
+                ]
+            )
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res)
+            rep = ar.run_audit(
+                input_path=inp, facts_path=facts, guardrails_path=guard, strict_drilldown_only=True
+            )
+            abs_warns = [w for w in rep["warnings"] if w["code"] == "ABSTRACT_PREFIX_DETECTED"]
+            self.assertEqual(rep["metrics"]["abstract_prefix_count"], 2)
+            self.assertEqual(
+                {w["location"] for w in abs_warns},
+                {"work_experiences[0].bullets[0]", "work_experiences[0].bullets[1]"},
+            )
+
+    def test_v28_multi_topic_packing_warning_without_false_positive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res = _make_resume(
+                bullets_0=[
+                    "**课程后台升级**：协同多部门交付一分钟建 100 课、每周小迭代 40 期与音频升级（服务 32 家租户）。",
+                    "**芯片资料 AI 问答从0到1（0-1）**：针对工程手册参数检索耗时痛点，搭建文档对话与即测闭环，累计服务 32 家租户、100 门课程，实现 40 版本零延期。",
+                ]
+            )
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res)
+            rep = ar.run_audit(
+                input_path=inp, facts_path=facts, guardrails_path=guard, strict_drilldown_only=True
+            )
+            pack_warns = [w for w in rep["warnings"] if w["code"] == "MULTI_TOPIC_PACKING"]
+            self.assertEqual(rep["metrics"]["multi_topic_packing_count"], 1)
+            self.assertEqual(pack_warns[0]["location"], "work_experiences[0].bullets[0]")
+
+    def test_v28_l2_length_budget_relaxed_to_105(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            b_95 = "**示例交付**：" + "一" * 90  # stripped len = 5 + 90 = 95 chars
+            b_112 = "**示例超长**：" + "二" * 107  # stripped len = 5 + 107 = 112 chars
+            self.assertEqual(len(ar._strip_bold_markers(b_95)), 95)
+            self.assertEqual(len(ar._strip_bold_markers(b_112)), 112)
+            res = _make_resume(
+                bullets_0=[
+                    "**示例L1首条**：针对文档检索痛点，构建知识库闭环并覆盖 100 门课程，服务 32 家租户完成 40 版本零延期。",
+                    "**示例L1二条**：针对培训开班耗时痛点，构建自动派课闭环并覆盖 100 门课程，服务 32 家租户完成 40 版本零延期。",
+                    "**示例L1三条**：针对权限混乱痛点，构建四层解耦方案并覆盖 100 门课程，服务 32 家租户完成 40 版本零延期。",
+                    b_95,
+                    b_112,
+                ]
+            )
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res)
+            rep = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                max_l2_chars=105,
+                strict_drilldown_only=True,
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            focus_text = """# Focus
+## 一、P0 核心
+### `[P0-1]` 从 0 到 1 打造企业 AI 知识库与出题套件
+- **来源归属**：示例智能科技 | 2022 - 2026
+- **可复用锚点词**：`企业知识库`、`AI 出题`
+### `[P0-2]` 从 0 到 1 搭建离线模型评测闭环（Replay）
+- **来源归属**：示例开源项目 | 2026
+- **可复用锚点词**：`离线 Replay`、`防泄露切分`
+## 二、P1 补强
+### `[P1-1]` 团队流程治理实现 40 版本零延期
+- **来源归属**：示例智能科技 | 2022 - 2026
+"""
+            focus_p = root / "focus_highlights.md"
+            focus_p.write_text(focus_text, encoding="utf-8")
+
+            parsed = ar.parse_focus_highlights(focus_text)
+            self.assertEqual(len(parsed["P0"]), 2)
+            self.assertEqual(parsed["P0"][0]["id"], "P0-1")
+            self.assertIn("企业知识库", parsed["P0"][0]["anchors"])
+            self.assertEqual(len(parsed["P1"]), 1)
+
+            # Hit only 1 P0 (<2) -> warning by default, hard_fail with strict_focus=True
+            res_one = _make_resume(
+                bullets_0=["**企业知识库落地**：完成 100 门课程上线并带教团队实现 40 版本零延期。"]
+            )
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res_one)
+            rep_warn = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                focus_highlights_path=focus_p,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_warn["passed"])
+            self.assertIn("P0_HIGHLIGHT_MISSED", {w["code"] for w in rep_warn["warnings"]})
+            self.assertEqual(len(rep_warn["metrics"]["focus_coverage"]["p1_hits"]), 1)
+
+            rep_strict = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                focus_highlights_path=focus_p,
+                strict_focus=True,
+                strict_drilldown_only=True,
+            )
+            self.assertFalse(rep_strict["passed"])
+            self.assertIn("P0_HIGHLIGHT_MISSED", {hf["code"] for hf in rep_strict["hard_fails"]})
+
+            # Exempted when highlight_override_reason is declared
+            res_override = _make_resume(
+                bullets_0=["**企业知识库落地**：完成 100 门课程上线并服务 32 家租户。"]
+            )
+            res_override["highlight_override_reason"] = "目标岗位纯聚焦B端SaaS，主动略过离线Replay项目。"
+            inp.write_text(json.dumps(res_override, ensure_ascii=False), encoding="utf-8")
+            rep_override = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                focus_highlights_path=focus_p,
+                strict_focus=True,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_override["passed"])
+            self.assertNotIn("P0_HIGHLIGHT_MISSED", {w["code"] for w in rep_override["warnings"]})
+
+            # Hit both P0 items -> clean pass & p0_hits == 2
+            res_two = _make_resume(
+                bullets_0=[
+                    "**企业知识库落地**：搭建 RAG 与 AI 出题闭环覆盖 100 门课程。",
+                    "**离线 Replay 与防泄露切分**：构建 32 家租户实验样本校验闭环。",
+                ]
+            )
+            inp.write_text(json.dumps(res_two, ensure_ascii=False), encoding="utf-8")
+            rep_two = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                focus_highlights_path=focus_p,
+                strict_focus=True,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_two["passed"])
+            self.assertEqual(len(rep_two["metrics"]["focus_coverage"]["p0_hits"]), 2)
+
+    def test_parse_redacted_names_ignores_trailing_file_notes(self):
+        guard_text = (
+            "- **简历禁写客户/合作方名称（脱敏名单）**：`客户甲`、`PartnerX`"
+            "（上述名单仅留存于本地 `work_facts.md` / `deep_cases/` 供面试口述备查，`audit_resume.py` 将在导出前对其进行硬拦截）。\n"
+        )
+        self.assertEqual(ar.parse_redacted_names_from_guardrails(guard_text), ["客户甲", "PartnerX"])
+
+    def test_v291_focus_highlights_company_grouped_and_priority_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            focus_text = """# 划重点
+## A、示例智能科技有限公司 | AI 产品经理 | `2022.10 – 2026.11`
+
+### `[A-1]` 从 0 到 1 打造企业 AI 知识库与出题套件
+- **来源归属**：示例智能科技有限公司 | AI 产品经理 | `2022.10 – 2026.11`
+- **适用方向**： AI应用、RAG知识库、工作流
+- **可复用锚点词**：`企业知识库 `、`AI 出题`、【待完善】
+- **标准底稿（输出基准）**：【讲清“S/T解决什么具体问题 → A怎么做的决策 → R真实结果】
+\t- 针对企业培训出题慢与资料检索难，搭建 AI 建课、AI 出题与文档对话等 12+ 项应用并服务 32 家租户。
+- **对应内容概述：**
+\t- **AI 出题**：上传文档一键提取考点生成题目。
+\t- **AI 文档对话**：针对技术规范实时检索问答。
+- **微调说明（可选）**：可补充 Workflow 英文缩写。
+
+### `[A-2]` 面向产业的人才培训平台从 0 到 1 搭建
+- **来源归属**：示例智能科技有限公司 | AI 产品经理 | `2022.10 – 2026.11`
+- **适用方向**： ToB SaaS
+- **可复用锚点词**：`四端 SaaS`、`测训一体`
+- **标准底稿（输出基准）**：【待完善】
+- **对应内容概述：**：完成四端能力建设，累计上线 100 门课程，实现 40 版本零延期。
+- **微调说明（可选）**：--
+
+### `[A-5]`技能勋章测评活动
+- **来源归属**：示例智能科技有限公司 | AI 产品经理 | `2022.10 – 2026.11`
+- **适用方向**：增长运营
+- **可复用锚点词**：`勋章测评`
+- **标准底稿（输出基准）**：上线 3 天吸引超千人参与挑战。
+- **微调说明（可选）**：--
+
+---
+
+## 最终全局优先级
+
+| 全局优先级 | 工作经历项 |
+| :--- | :--- |
+| P0-1 | `[A-1]` 从 0 到 1 打造企业 AI 知识库与出题套件 |
+| P0-2 | `[A-2]` 面向产业的人才培训平台从 0 到 1 搭建 |
+| P1-1 | `[A-5]`技能勋章测评活动 |
+"""
+            focus_p = root / "focus_highlights.md"
+            focus_p.write_text(focus_text, encoding="utf-8")
+
+            parsed = ar.parse_focus_highlights(focus_text)
+            self.assertEqual([c["id"] for c in parsed["P0"]], ["A-1", "A-2"])
+            self.assertEqual(parsed["P0"][0]["priority_rank"], "P0-1")
+            self.assertEqual(parsed["P0"][0]["target_directions"], ["AI应用", "RAG知识库", "工作流"])
+            self.assertIn("企业知识库", parsed["P0"][0]["anchors"])
+            self.assertNotIn("【待完善】", parsed["P0"][0]["anchors"])
+            self.assertTrue(parsed["P0"][0]["canonical_draft"].startswith("针对企业培训出题慢"))
+            self.assertIn("AI 出题", parsed["P0"][0]["overview"])
+            self.assertEqual(parsed["P0"][0]["tuning_notes"], "可补充 Workflow 英文缩写。")
+            self.assertEqual(parsed["P0"][1]["canonical_draft"], "")
+            self.assertIn("40 版本零延期", parsed["P0"][1]["overview"])
+            self.assertEqual(parsed["P0"][1]["tuning_notes"], "")
+            self.assertEqual([c["id"] for c in parsed["P1"]], ["A-5"])
+            self.assertEqual(parsed["UNRANKED"], [])
+
+            # Also verify UNRANKED bucket when card is absent from table
+            parsed_unranked = ar.parse_focus_highlights(
+                focus_text.replace("| P1-1 | `[A-5]`技能勋章测评活动 |", "| P1-1 | `[A-9]` 其他 |", 1)
+            )
+            self.assertEqual([c["id"] for c in parsed_unranked["UNRANKED"]], ["A-5"])
+
+            res_two = _make_resume(
+                bullets_0=[
+                    "**企业 AI 知识库与出题套件**：针对企业培训出题慢，搭建 AI 出题与文档对话等 100 门课程体系。",
+                    "**四端 SaaS 与测训一体平台**：完成四端体系搭建，服务 32 家租户并实现 40 版本零延期。",
+                ]
+            )
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res_two)
+            rep = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                focus_highlights_path=focus_p,
+                strict_focus=True,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep["passed"])
+            p0_hits = rep["metrics"]["focus_coverage"]["p0_hits"]
+            self.assertEqual(len(p0_hits), 2)
+            self.assertEqual(p0_hits[0]["priority_rank"], "P0-1")
+
+    def test_v291_relaxed_length_window_and_core_bullet_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            b50 = "**单事简练**：" + "一" * 45  # stripped len = 50
+            b_ok_list = [b50] * 7
+            res_ok = _make_resume(bullets_0=b_ok_list)
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res_ok)
+            rep_ok = ar.run_audit(
+                input_path=inp, facts_path=facts, guardrails_path=guard, strict_drilldown_only=True
+            )
+            warn_codes_ok = {w["code"] for w in rep_ok["warnings"]}
+            self.assertNotIn("L1_LENGTH_OUT_OF_WINDOW", warn_codes_ok)
+            self.assertNotIn("CORE_BULLET_COUNT", warn_codes_ok)
+
+            b30 = "**过短**：" + "二" * 27  # stripped len = 30 (<45)
+            res_bad = _make_resume(bullets_0=[b30] + [b50] * 8)  # 9 bullets (>8)
+            inp.write_text(json.dumps(res_bad, ensure_ascii=False), encoding="utf-8")
+            rep_bad = ar.run_audit(
+                input_path=inp, facts_path=facts, guardrails_path=guard, strict_drilldown_only=True
+            )
+            warn_codes_bad = {w["code"] for w in rep_bad["warnings"]}
+            self.assertIn("L1_LENGTH_OUT_OF_WINDOW", warn_codes_bad)
+            self.assertIn("CORE_BULLET_COUNT", warn_codes_bad)
+
+    def test_v291_dual_topic_packing_and_obscure_jargon_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res = _make_resume(
+                bullets_0=[
+                    "**内容平台解耦**：主导四层架构解耦完成 100 门课程梳理；独立交付有效期服务 32 家租户。",
+                    "**需求优先级管理与多端协同**：完成需求池排序与跨部门评审；推进版本上线并实现 40 版本零延期。",
+                    "**芯片资料问答与笔记**：针对文档检索慢痛点，落地参考源强约束与贯穿Markdown笔记闭环及内容隔离复制架构，消除多营期串扰（服务 32 家租户）。",
+                    "**离线 Replay 与防泄露切分**：构建事件级双表与离线评测闭环，累计完成 40 版本零延期验证。",
+                ]
+            )
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res)
+            rep = ar.run_audit(
+                input_path=inp, facts_path=facts, guardrails_path=guard, strict_drilldown_only=True
+            )
+            self.assertTrue(rep["passed"])
+            dual_locs = {w["location"] for w in rep["warnings"] if w["code"] == "DUAL_TOPIC_PACKING"}
+            self.assertEqual(
+                dual_locs,
+                {"work_experiences[0].bullets[0]", "work_experiences[0].bullets[1]"},
+            )
+            jargon_tokens = {w["token"] for w in rep["warnings"] if w["code"] == "OBSCURE_JARGON_WARNING"}
+            self.assertEqual(
+                jargon_tokens,
+                {"参考源强约束", "贯穿…闭环", "内容隔离复制架构", "多营期串扰"},
+            )
+            self.assertEqual(rep["metrics"]["dual_topic_packing_count"], 2)
+            self.assertEqual(rep["metrics"]["obscure_jargon_count"], 4)
+
+    def test_v291_focus_parser_tolerates_ok_tag_and_unindented_draft_bullet(self):
+        focus_text = """# 划重点
+## A、示例公司 | AI 产品经理 | `2022.10 – 2026.11`
+
+### `[A-3]` 研发交付治理
+- **来源归属**：示例公司 | AI 产品经理 | `2022.10 – 2026.11`
+- **适用方向**：项目管理
+- **可复用锚点词**：`敏捷交付`
+- **标准底稿（输出基准）【OK】**：
+- **7 人团队研发交付治理**：推行 1 小时任务拆解，实现 95% 无延期且线上 bug 率 < 2%。
+- **对应内容概述**：
+  - 详细治理背景。
+
+## 最终全局优先级
+
+| 全局优先级 | 工作经历项 |
+| :--- | :--- |
+| P0-1 | `[A-3]` 研发交付治理 |
+"""
+        parsed = ar.parse_focus_highlights(focus_text)
+        self.assertEqual(len(parsed["P0"]), 1)
+        self.assertEqual(
+            parsed["P0"][0]["canonical_draft"],
+            "**7 人团队研发交付治理**：推行 1 小时任务拆解，实现 95% 无延期且线上 bug 率 < 2%。",
+        )
+        self.assertEqual(parsed["P0"][0]["overview"], "详细治理背景。")
+
+    def test_v292_draft_friendly_length_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l1_144 = "**示例超百四**：" + "一" * 138  # 6 + 138 = 144 chars (<= 150)
+            l1_156 = "**示例超百五**：" + "二" * 150  # 6 + 150 = 156 chars (> 150)
+            l1_70 = "**示例正常长**：" + "三" * 64    # 6 + 64 = 70 chars
+            l2_123 = "**示例百廿三**：" + "四" * 117  # 6 + 117 = 123 chars (<= 130)
+            l2_136 = "**示例百卅六**：" + "五" * 130  # 6 + 130 = 136 chars (> 130)
+            p_145 = "**项目百四五**：" + "六" * 139   # 6 + 139 = 145 chars (<= 150)
+            p_155 = "**项目百五五**：" + "七" * 149   # 6 + 149 = 155 chars (> 150)
+
+            self.assertEqual(len(ar._strip_bold_markers(l1_144)), 144)
+            self.assertEqual(len(ar._strip_bold_markers(l1_156)), 156)
+            self.assertEqual(len(ar._strip_bold_markers(l2_123)), 123)
+            self.assertEqual(len(ar._strip_bold_markers(l2_136)), 136)
+            self.assertEqual(len(ar._strip_bold_markers(p_145)), 145)
+            self.assertEqual(len(ar._strip_bold_markers(p_155)), 155)
+
+            res = _make_resume(bullets_0=[l1_144, l1_156, l1_70, l2_123, l2_136])
+            res["project_experiences"] = [
+                {
+                    "name": "示例开源项目",
+                    "role": "产品经理",
+                    "period": "2026.08 - 2026.11",
+                    "summary": "",
+                    "bullets": [p_145, p_155],
+                }
+            ]
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res)
+            rep = ar.run_audit(
+                input_path=inp, facts_path=facts, guardrails_path=guard, strict_drilldown_only=True
+            )
+            self.assertTrue(rep["passed"])
+            l1_warns = [w["location"] for w in rep["warnings"] if w["code"] == "L1_LENGTH_OUT_OF_WINDOW"]
+            l2_warns = [w["location"] for w in rep["warnings"] if w["code"] == "L2_LENGTH_OVER_BUDGET"]
+            proj_warns = [w["location"] for w in rep["warnings"] if w["code"] == "PROJECT_LENGTH_OVER_BUDGET"]
+            self.assertEqual(l1_warns, ["work_experiences[0].bullets[1]"])
+            self.assertEqual(l2_warns, ["work_experiences[0].bullets[4]"])
+            self.assertEqual(proj_warns, ["project_experiences[0].bullets[1]"])
+
+    def test_required_employers_timeline_hard_fail_and_pass(self):
+        guard_with_5 = """# Guardrails
+- **必留完整履历雇主（时间线硬红线）**：`深圳市电巢科技有限公司`、`小鹅通网络技术有限责任公司`、`蜜蜂TV（深圳）科技有限责任公司`、`天宇网络技术股份有限公司`、`创科集团 TTi Group`（必须保留全部 5 家雇主且每家至少 1 条经历）。
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            guard_p = root / "guardrails.md"
+            facts_p = root / "work_facts.md"
+            guard_p.write_text(guard_with_5, encoding="utf-8")
+            facts_p.write_text(SAMPLE_FACTS, encoding="utf-8")
+
+            def _base_works(include_tti=True, empty_b=False):
+                items = [
+                    {
+                        "company": "深圳市电巢科技有限公司",
+                        "role": "AI 产品经理",
+                        "period": "2022.10 - 2026.11",
+                        "summary": "",
+                        "bullets": [
+                            "**AI知识库从0到1（0-1）**：落地知识库闭环并覆盖100门课程，服务32家租户完成40版本零延期。"
+                        ],
+                    },
+                    {
+                        "company": "小鹅通网络技术有限责任公司",
+                        "role": "产品经理",
+                        "period": "2020.07 - 2022.05",
+                        "summary": "",
+                        "bullets": [] if empty_b else ["**课程中台解耦**：梳理100门课程架构解耦。"],
+                    },
+                    {
+                        "company": "蜜蜂 TV（深圳）科技有限责任公司",
+                        "role": "产品负责人",
+                        "period": "2019.08 - 2020.07",
+                        "summary": "",
+                        "bullets": ["**私域直播0-1**：服务32家租户。"],
+                    },
+                    {
+                        "company": "天宇网络技术股份有限公司",
+                        "role": "产品经理",
+                        "period": "2017.07 - 2019.08",
+                        "summary": "",
+                        "bullets": ["**交易匹配优化**：优化平台匹配机制。"],
+                    },
+                ]
+                if include_tti:
+                    items.append(
+                        {
+                            "company": "创科集团 TTi Group",
+                            "role": "管理培训生",
+                            "period": "2015.07 - 2017.07",
+                            "summary": "",
+                            "bullets": ["**生产自动化需求分析**：推进自动化流程需求调研与落地。"],
+                        }
+                    )
+                return items
+
+            # 1) Missing 5th employer -> Hard Fail
+            p_miss = root / "miss.json"
+            p_miss.write_text(json.dumps({"work_experiences": _base_works(include_tti=False), "project_experiences": []}, ensure_ascii=False), encoding="utf-8")
+            rep_miss = ar.run_audit(input_path=p_miss, facts_path=facts_p, guardrails_path=guard_p, strict_drilldown_only=True)
+            self.assertFalse(rep_miss["passed"])
+            self.assertEqual(rep_miss["exit_code"], 2)
+            self.assertEqual([hf["code"] for hf in rep_miss["hard_fails"]], ["MISSING_REQUIRED_EMPLOYER"])
+            self.assertEqual(rep_miss["metrics"]["missing_required_employers"], ["创科集团 TTi Group"])
+
+            # 2) Empty bullets for one required employer -> Hard Fail
+            p_empty = root / "empty.json"
+            p_empty.write_text(json.dumps({"work_experiences": _base_works(include_tti=True, empty_b=True), "project_experiences": []}, ensure_ascii=False), encoding="utf-8")
+            rep_empty = ar.run_audit(input_path=p_empty, facts_path=facts_p, guardrails_path=guard_p, strict_drilldown_only=True)
+            self.assertFalse(rep_empty["passed"])
+            self.assertEqual([hf["code"] for hf in rep_empty["hard_fails"]], ["EMPTY_EMPLOYER_BULLETS"])
+            self.assertEqual(rep_empty["metrics"]["empty_employer_bullets_count"], 1)
+
+            # 3) All 5 employers present (including spacing variant on 蜜蜂 TV) & >= 1 bullet each -> Pass
+            p_ok = root / "ok.json"
+            p_ok.write_text(json.dumps({"work_experiences": _base_works(include_tti=True, empty_b=False), "project_experiences": []}, ensure_ascii=False), encoding="utf-8")
+            rep_ok = ar.run_audit(input_path=p_ok, facts_path=facts_p, guardrails_path=guard_p, strict_drilldown_only=True)
+            self.assertTrue(rep_ok["passed"])
+            self.assertEqual(rep_ok["exit_code"], 0)
+            self.assertEqual(rep_ok["metrics"]["required_employer_total"], 5)
+            self.assertEqual(rep_ok["metrics"]["missing_required_employers"], [])
+            self.assertEqual(rep_ok["metrics"]["empty_employer_bullets_count"], 0)
 
 
 if __name__ == "__main__":

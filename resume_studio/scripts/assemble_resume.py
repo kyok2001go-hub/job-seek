@@ -23,6 +23,32 @@ for _stream in (sys.stdout, sys.stderr):
 
 STUDIO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TEMPLATE = STUDIO_ROOT / "03_prompts" / "resume_template.docx"
+DEFAULT_FACTS = STUDIO_ROOT / "02_career_base" / "work_facts.md"
+
+_NAME_EXCLUDE_LABELS = {
+    "个人简历",
+    "求职简历",
+    "工作经历",
+    "工作经验",
+    "项目经历",
+    "教育经历",
+    "教育背景",
+    "专业技能",
+    "技能证书",
+    "个人优势",
+    "自我评价",
+    "求职意向",
+    "基本信息",
+    "联系方式",
+    "产品经理",
+    "高级产品经理",
+    "本科",
+    "硕士",
+    "博士",
+    "大专",
+    "自动化",
+    "计算机",
+}
 
 PLACEHOLDER_EXPERIENCE_BLOCK = "{{EXPERIENCE_BLOCK}}"
 PLACEHOLDER_WORK = "{{WORK_EXPERIENCE}}"
@@ -127,6 +153,34 @@ def _ensure_keep_next(p_elem: Any) -> None:
     p_style = ppr.find(qn("w:pStyle"))
     insert_idx = list(ppr).index(p_style) + 1 if p_style is not None else 0
     ppr.insert(insert_idx, OxmlElement("w:keepNext"))
+
+
+def _compute_header_tabs(doc: Document | None, header_p: Any | None = None) -> tuple[int, int]:
+    """Compute left/right tab stops from page content width and header paragraph right indent."""
+    content_width = 10998
+    if doc is not None and doc.sections:
+        sec = doc.sections[0]
+        if sec.page_width is not None and sec.left_margin is not None and sec.right_margin is not None:
+            pw = int(sec.page_width.twips)
+            ml = int(sec.left_margin.twips)
+            mr = int(sec.right_margin.twips)
+            if pw - ml - mr >= 4000:
+                content_width = pw - ml - mr
+
+    right_indent = 0
+    if header_p is not None:
+        ppr = header_p.find(qn("w:pPr"))
+        if ppr is not None:
+            ind = ppr.find(qn("w:ind"))
+            if ind is not None:
+                raw_right = ind.get(qn("w:right"))
+                if raw_right and str(raw_right).lstrip("-").isdigit():
+                    right_indent = max(0, int(raw_right))
+
+    usable_width = max(5500, content_width - right_indent)
+    left_tab = max(2400, min(3300, int(usable_width * 0.27)))
+    right_tab = max(left_tab + 3000, usable_width)
+    return left_tab, right_tab
 
 
 def _ensure_header_tabs(p_elem: Any, tab_positions: tuple[int, int] = (2700, 10650)) -> None:
@@ -316,7 +370,10 @@ def _create_fallback_bullet_p(base_p: Any) -> tuple[Any, Any | None, str]:
     return p, rpr, "• "
 
 
-def _sample_styles_from_paragraphs(paragraphs: list[Any]) -> dict[str, Any]:
+def _sample_styles_from_paragraphs(
+    paragraphs: list[Any],
+    doc: Document | None = None,
+) -> dict[str, Any]:
     """Sample header, summary, bullet, and spacer paragraph templates from existing paragraphs."""
     header_p = None
     header_rpr = None
@@ -336,7 +393,7 @@ def _sample_styles_from_paragraphs(paragraphs: list[Any]) -> dict[str, Any]:
 
         if header_p is None and plain and (has_tab or is_bold):
             header_p = _strip_drawing_and_content(p)
-            _ensure_header_tabs(header_p)
+            _ensure_header_tabs(header_p, _compute_header_tabs(doc, header_p))
             header_rpr = rpr
             continue
         if has_num and plain and bullet_p is None:
@@ -356,7 +413,7 @@ def _sample_styles_from_paragraphs(paragraphs: list[Any]) -> dict[str, Any]:
     )
     if header_p is None:
         header_p = _strip_drawing_and_content(anchor_p)
-        _ensure_header_tabs(header_p)
+        _ensure_header_tabs(header_p, _compute_header_tabs(doc, header_p))
         header_rpr = _first_text_run_rpr(anchor_p)
     if summary_p is None:
         summary_p = _strip_drawing_and_content(bullet_p if bullet_p is not None else anchor_p)
@@ -477,7 +534,7 @@ def _inject_placeholder_mode(doc: Document, data: dict[str, Any]) -> tuple[bool,
     if not targets:
         return False, ""
 
-    doc_styles = _sample_styles_from_paragraphs(all_paras)
+    doc_styles = _sample_styles_from_paragraphs(all_paras, doc=doc)
     work_items = data.get("work_experiences") or []
     proj_items = data.get("project_experiences") or []
 
@@ -519,6 +576,41 @@ def _inject_placeholder_mode(doc: Document, data: dict[str, Any]) -> tuple[bool,
     return True, "placeholder"
 
 
+def _max_doc_pr_id(doc: Document) -> int:
+    """Return the highest numeric wp:docPr id present in the document body."""
+    max_id = 0
+    for el in doc.element.body.iter():
+        if _local_name(el.tag) == "docPr":
+            raw_id = el.get("id")
+            if raw_id and str(raw_id).isdigit():
+                max_id = max(max_id, int(raw_id))
+    return max_id
+
+
+def _clone_section_banner(banner_p: Any, new_title: str, doc: Document) -> Any:
+    """Deep-clone a section banner paragraph, rename its heading text, and assign unique docPr ids."""
+    cloned = deepcopy(banner_p)
+    replaced = False
+    for t_el in cloned.iter(qn("w:t")):
+        txt = t_el.text or ""
+        if "工作经历" in txt or "工作经验" in txt:
+            t_el.text = txt.replace("工作经历", new_title).replace("工作经验", new_title)
+            replaced = True
+    if not replaced:
+        for t_el in cloned.iter(qn("w:t")):
+            if (t_el.text or "").strip():
+                t_el.text = new_title
+                break
+
+    next_id = _max_doc_pr_id(doc) + 1
+    for el in cloned.iter():
+        if _local_name(el.tag) == "docPr":
+            el.set("id", str(next_id))
+            next_id += 1
+    _ensure_keep_next(cloned)
+    return cloned
+
+
 def _inject_auto_region_mode(doc: Document, data: dict[str, Any]) -> str:
     body = doc.element.body
     children = list(body)
@@ -547,16 +639,51 @@ def _inject_auto_region_mode(doc: Document, data: dict[str, Any]) -> str:
                 end_idx = idx
                 break
 
-    region_elems = children[start_idx:end_idx]
-    region_paras = [el for el in region_elems if _local_name(el.tag) == "p"]
-    styles = _sample_styles_from_paragraphs(region_paras)
-
-    preserved_drawings: list[Any] = []
-    for p in region_paras:
-        preserved_drawings.extend(_extract_drawing_runs(p))
+    start_p = children[start_idx]
+    start_plain = _paragraph_plain_text(start_p).strip()
+    is_pure_banner = start_plain in ("", "工作经历", "工作经验")
 
     work_items = data.get("work_experiences") or []
     proj_items = data.get("project_experiences") or []
+
+    if is_pure_banner:
+        region_elems = children[start_idx + 1 : end_idx]
+        sample_paras = [el for el in region_elems if _local_name(el.tag) == "p"] or [start_p]
+        styles = _sample_styles_from_paragraphs(sample_paras, doc=doc)
+        preserved_drawings: list[Any] = []
+        for p in region_elems:
+            if _local_name(p.tag) == "p":
+                preserved_drawings.extend(_extract_drawing_runs(p))
+
+        _ensure_keep_next(start_p)
+        rendered = _render_experience_paragraphs(
+            work_items,
+            styles,
+            add_trailing_spacer=bool(work_items and proj_items),
+        )
+        if proj_items:
+            proj_banner = _clone_section_banner(start_p, "项目经历", doc)
+            rendered.append(proj_banner)
+            rendered.extend(_render_experience_paragraphs(proj_items, styles))
+
+        if preserved_drawings:
+            rendered = _attach_drawings_to_first_paragraph(rendered, preserved_drawings, sample_paras[0])
+
+        for el in region_elems:
+            body.remove(el)
+        insert_base = start_idx + 1
+        for offset, new_p in enumerate(rendered):
+            body.insert(insert_base + offset, new_p)
+        return "auto_region"
+
+    region_elems = children[start_idx:end_idx]
+    region_paras = [el for el in region_elems if _local_name(el.tag) == "p"]
+    styles = _sample_styles_from_paragraphs(region_paras, doc=doc)
+
+    preserved_drawings = []
+    for p in region_paras:
+        preserved_drawings.extend(_extract_drawing_runs(p))
+
     rendered = _render_experience_paragraphs(
         work_items,
         styles,
@@ -778,6 +905,96 @@ def verify_pdf_ats_text(
     }
 
 
+def sanitize_filename_part(text: str) -> str:
+    """Sanitize a filename segment by stripping illegal path characters and extra whitespace."""
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n]+', "-", str(text or ""))
+    cleaned = re.sub(r"\s+", "", cleaned).strip("._-")
+    return cleaned
+
+
+def _extract_name_from_text_tokens(tokens: list[str]) -> str:
+    """Pick the first plausible 2-4 CJK character personal name from header tokens."""
+    for raw in tokens:
+        for seg in re.split(r"[\s|｜/：:，,()（）]+", raw):
+            seg = seg.strip()
+            if not seg:
+                continue
+            m = re.match(r"^([\u4e00-\u9fff]{2,4})(?:$|本科|硕士|博士|男|女)", seg)
+            if m and m.group(1) not in _NAME_EXCLUDE_LABELS:
+                return m.group(1)
+    return ""
+
+
+def extract_candidate_identity(
+    template_path: Path,
+    facts_path: Path | None = None,
+) -> tuple[str, str]:
+    """Extract (name, 11-digit phone) dynamically from template header, falling back to work_facts."""
+    name = ""
+    phone = ""
+    tpl = Path(template_path)
+    if tpl.is_file():
+        doc = Document(str(tpl))
+        header_tokens: list[str] = []
+        header_chunks: list[str] = []
+        for p in _iter_all_paragraphs(doc.element.body):
+            full_txt = _paragraph_all_text(p)
+            if any(k in full_txt for k in ("工作经历", "工作经验", "教育经历", "教育背景")):
+                break
+            header_chunks.append(full_txt)
+            for t_el in p.iter(qn("w:t")):
+                val = (t_el.text or "").strip()
+                if val:
+                    header_tokens.append(val)
+
+        merged_header = "\n".join(header_chunks)
+        m_phone = re.search(r"(?<!\d)(1[3-9]\d)[\s\-]?(\d{4})[\s\-]?(\d{4})(?!\d)", merged_header)
+        if m_phone:
+            phone = "".join(m_phone.groups())
+        name = _extract_name_from_text_tokens(header_tokens)
+
+    if (not name or not phone) and facts_path is not None and Path(facts_path).is_file():
+        facts_text = Path(facts_path).read_text(encoding="utf-8")
+        if not name:
+            m_name = re.search(r"姓名[^：\n]*[：:]\s*([^\s/|｜（(]+)", facts_text)
+            if m_name:
+                cand = m_name.group(1).strip()
+                if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", cand) and cand not in _NAME_EXCLUDE_LABELS:
+                    name = cand
+        if not phone:
+            m_fp = re.search(r"(?<!\d)(1[3-9]\d)[\s\-]?(\d{4})[\s\-]?(\d{4})(?!\d)", facts_text)
+            if m_fp:
+                phone = "".join(m_fp.groups())
+
+    return name, phone
+
+
+def truncate_filename_part(text: str, max_len: int = 7) -> str:
+    """Sanitize a filename segment and cap its length at max_len chars with trailing '…'."""
+    cleaned = sanitize_filename_part(text)
+    if len(cleaned) <= max_len:
+        return cleaned
+    head = cleaned[:max_len].rstrip("（([【-_")
+    if not head:
+        head = cleaned[:max_len]
+    return f"{head}…"
+
+
+def build_output_stem(
+    name: str,
+    company: str = "",
+    role: str = "",
+    *,
+    max_part_len: int = 7,
+) -> str:
+    """Build sanitized '<name>_<company(<=7)>_<role(<=7)>' stem without phone or trailing underscores."""
+    name_part = sanitize_filename_part(name)
+    comp_part = truncate_filename_part(company, max_len=max_part_len)
+    role_part = truncate_filename_part(role, max_len=max_part_len)
+    parts = [p for p in (name_part, comp_part, role_part) if p]
+    return "_".join(parts) if parts else "resume_tailored"
+
+
 def _parse_verify_keywords(raw: str | None) -> list[str]:
     if not raw:
         return []
@@ -788,7 +1005,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="将定制工作/项目经历注入 Word 模板并导出 PDF。")
     parser.add_argument("--input", required=True, help="tailored_experience.json 或 .md 路径")
     parser.add_argument("--template", default=str(DEFAULT_TEMPLATE), help="现成 Word 简历模板路径")
-    parser.add_argument("--output-docx", required=True, help="输出 .docx 路径")
+    parser.add_argument("--output-docx", default=None, help="显式输出 .docx 路径（省略时配合 --output-dir 自动生成 姓名_公司_岗位.docx）")
+    parser.add_argument("--output-dir", default=None, help="输出目录（未传 --output-docx 时按 姓名_公司_岗位 自动命名，公司与岗位最多7字，超出用…）")
+    parser.add_argument("--company", default="", help="目标公司名称（用于自动生成输出文件名）")
+    parser.add_argument("--role", default="", help="目标岗位名称（用于自动生成输出文件名）")
+    parser.add_argument("--facts", default=str(DEFAULT_FACTS), help="事实总库路径（模板缺姓名/手机号时回退读取）")
     parser.add_argument("--output-pdf", default=None, help="输出 .pdf 路径（默认同目录同名 .pdf）")
     parser.add_argument("--no-pdf", action="store_true", help="仅生成 .docx，不调用 Word 导出 .pdf")
     parser.add_argument("--max-pages", type=int, default=None, help="目标最大页数，超出则返回告警退出码 2")
@@ -799,11 +1020,28 @@ def main(argv: list[str] | None = None) -> int:
 
     input_path = Path(args.input)
     template_path = Path(args.template)
-    output_docx = Path(args.output_docx)
-    output_pdf = Path(args.output_pdf) if args.output_pdf else output_docx.with_suffix(".pdf")
+    facts_path = Path(args.facts) if args.facts else None
 
     try:
         data_obj = load_tailored_input(input_path)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+        print(f"[ERROR] 读取输入经历失败: {exc}", file=sys.stderr)
+        return 1
+
+    if args.output_docx:
+        output_docx = Path(args.output_docx)
+    elif args.output_dir:
+        cand_name, _ = extract_candidate_identity(template_path, facts_path=facts_path)
+        role_val = args.role or str(data_obj.get("target_role") or "")
+        stem = build_output_stem(cand_name, args.company, role_val)
+        output_docx = Path(args.output_dir) / f"{stem}.docx"
+    else:
+        print("[ERROR] 必须传入 --output-docx 或 --output-dir。", file=sys.stderr)
+        return 1
+
+    output_pdf = Path(args.output_pdf) if args.output_pdf else output_docx.with_suffix(".pdf")
+
+    try:
         info = assemble_docx(input_path, template_path, output_docx)
     except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
         print(f"[ERROR] 组装 .docx 失败: {exc}", file=sys.stderr)

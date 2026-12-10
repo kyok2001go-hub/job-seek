@@ -6,11 +6,11 @@ import sys
 
 _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 try:
-    from scripts.viewer import annotations, constants, dataset, domains, outputs, server, signals
+    from scripts.viewer import annotations, constants, dataset, domains, matcher, outputs, server, signals
 except ImportError:
     if _SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, _SCRIPTS_DIR)
-    from viewer import annotations, constants, dataset, domains, outputs, server, signals
+    from viewer import annotations, constants, dataset, domains, matcher, outputs, server, signals
 
 DEFAULT_RESULT_DIR = constants.DEFAULT_RESULT_DIR
 DEFAULT_OUTPUT_DIR = constants.DEFAULT_OUTPUT_DIR
@@ -76,6 +76,12 @@ GENERIC_INDUSTRIES = domains.GENERIC_INDUSTRIES
 DOMAIN_TAXONOMY = domains.DOMAIN_TAXONOMY
 evaluate_job_domain = domains.evaluate_job_domain
 evaluate_dataset_domains = domains.evaluate_dataset_domains
+
+TEMPLATE_LABELS = matcher.TEMPLATE_LABELS
+ROUTE_TIER_LABELS = matcher.ROUTE_TIER_LABELS
+evaluate_job_match = matcher.evaluate_job_match
+evaluate_dataset_matches = matcher.evaluate_dataset_matches
+select_best_patch_base = matcher.select_best_patch_base
 
 ViewerRequestHandler = server.ViewerRequestHandler
 load_index_html = server.load_index_html

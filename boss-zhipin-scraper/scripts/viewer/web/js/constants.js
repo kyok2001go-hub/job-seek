@@ -36,6 +36,24 @@ export const DEFAULT_PROCESS_STATUS = "待评估";
 export const PRIORITY_VALUES = ["", "1", "2", "3"];
 export const DEFAULT_PRIORITY = "";
 export const DOMAIN_UNCLASSIFIED_LABEL = "未识别";
+export const MATCH_TEMPLATE_LABELS = {
+  M1: "M1·AI应用评测",
+  M2: "M2·B端中台管理",
+  M3: "M3·AI Native C端",
+  NONE: "无合适母版",
+};
+export const MATCH_TIER_LABELS = {
+  DIRECT_SEND: "直投推荐",
+  PATCH_REUSE: "微调推荐",
+  FULL_TAILOR: "深度定制",
+  SKIP: "硬伤跳过",
+};
+export const MATCH_TIER_SHORT_LABELS = {
+  DIRECT_SEND: "直投",
+  PATCH_REUSE: "微调",
+  FULL_TAILOR: "全定制",
+  SKIP: "跳过",
+};
 export const LOCAL_ANN_STORAGE_KEY = "boss_viewer_annotations_v1";
 
 export function safeHttpUrl(url) {

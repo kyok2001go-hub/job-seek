@@ -137,11 +137,21 @@ class AssembleResumeTests(unittest.TestCase):
             if orig_header:
                 self.assertIn(orig_header[:4], all_xml_text)
             self.assertIn("工作经历", all_xml_text)
+            if orig_doc.paragraphs[1]._p is not None and ar._paragraph_plain_text(orig_doc.element.body[1]).strip() in ("", "工作经历", "工作经验"):
+                self.assertIn("工作经历", ar._paragraph_all_text(res_doc.element.body[1]))
+                self.assertIn("项目经历", all_xml_text)
             self.assertIn("教育经历", all_xml_text)
             self.assertIn("星辰智能科技有限公司", all_xml_text)
             self.assertIn("示例SaaS科技有限公司", all_xml_text)
             self.assertIn("企业内部研发提效 Agent", all_xml_text)
             self.assertNotIn("**", all_xml_text)
+
+            doc_pr_ids = [
+                el.get("id")
+                for el in res_doc.element.body.iter()
+                if ar._local_name(el.tag) == "docPr" and el.get("id") is not None
+            ]
+            self.assertEqual(len(doc_pr_ids), len(set(doc_pr_ids)))
 
     def test_cli_over_page_returns_exit_code_2_with_mocked_word_com(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -314,6 +324,112 @@ class AssembleResumeTests(unittest.TestCase):
                     "--json-result",
                 ])
             self.assertEqual(rc2, 2)
+
+    def test_extract_identity_and_auto_output_filename_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_path = root / "tpl_ident.docx"
+            inp_path = root / "exp.json"
+            out_dir = root / "outputs"
+
+            doc = Document()
+            p0 = doc.add_paragraph()
+            p0.add_run("测试人")
+            p0.add_run(" 本科 | 138-0000-")
+            p0.add_run("0000 | demo@example.com")
+            doc.add_paragraph("工作经历")
+            doc.add_paragraph("2022.01-2025.01\t旧公司\t产品经理")
+            doc.add_paragraph("教育经历")
+            doc.save(str(tpl_path))
+
+            inp_path.write_text(json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False), encoding="utf-8")
+            name, phone = ar.extract_candidate_identity(tpl_path)
+            self.assertEqual(name, "测试人")
+            self.assertEqual(phone, "13800000000")
+
+            rc = ar.main([
+                "--input", str(inp_path),
+                "--template", str(tpl_path),
+                "--output-dir", str(out_dir),
+                "--company", "示例/公司",
+                "--role", "AI产品经理",
+                "--no-pdf",
+            ])
+            self.assertEqual(rc, 0)
+            expected_docx = out_dir / "测试人_示例-公司_AI产品经理.docx"
+            self.assertTrue(expected_docx.is_file())
+
+            # Test truncation at max_part_len=7 with '…' and no trailing bracket
+            self.assertEqual(
+                ar.build_output_stem("测试人", "极星Insta360", "AI产品经理（C端0-1新产品）"),
+                "测试人_极星Insta…_AI产品经理…",
+            )
+            self.assertEqual(
+                ar.build_output_stem("测试人", "蓝青教育集团", "业务中台产品经理"),
+                "测试人_蓝青教育集团_业务中台产品经…",
+            )
+            self.assertEqual(
+                ar.build_output_stem("测试人", "编程猫", "AI产品经理"),
+                "测试人_编程猫_AI产品经理",
+            )
+
+    def test_pure_banner_preserved_and_cloned_with_unique_docpr_ids(self):
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_path = root / "tpl_banner.docx"
+            inp_path = root / "exp.json"
+            out_path = root / "out_banner.docx"
+
+            doc = Document()
+            doc.add_paragraph("测试人 | 13800000000")
+            banner_p = doc.add_paragraph()
+            banner_run_xml = (
+                f'<w:r {nsdecls("w", "wp")}>'
+                "<w:drawing><wp:inline><wp:docPr id='10' name='Banner'/>"
+                "<a:graphic xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'>"
+                "<a:graphicData><wps:wsp xmlns:wps='http://schemas.microsoft.com/office/word/2010/wordprocessingShape'>"
+                "<wps:txbx><w:txbxContent><w:p><w:r><w:t>工作经历</w:t></w:r></w:p></w:txbxContent></wps:txbx>"
+                "</wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+            )
+            banner_p._p.append(parse_xml(banner_run_xml))
+            h_p = doc.add_paragraph("2023.01-2025.01\t原公司\t产品经理")
+            h_p.runs[0].bold = True
+            doc.add_paragraph("工作概述")
+            doc.add_paragraph("教育经历")
+            doc.save(str(tpl_path))
+
+            inp_path.write_text(json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False), encoding="utf-8")
+            ar.assemble_docx(inp_path, tpl_path, out_path)
+            res_doc = Document(str(out_path))
+
+            all_text = "".join(ar._paragraph_all_text(p._p) for p in res_doc.paragraphs)
+            self.assertIn("工作经历", all_text)
+            self.assertIn("项目经历", all_text)
+            self.assertNotIn("核心项目经历", all_text)
+
+            doc_pr_ids = [
+                el.get("id")
+                for el in res_doc.element.body.iter()
+                if ar._local_name(el.tag) == "docPr" and el.get("id") is not None
+            ]
+            self.assertEqual(doc_pr_ids, ["10", "11"])
+
+    def test_dynamic_header_tabs_computation(self):
+        from docx.shared import Twips
+
+        doc = Document()
+        sec = doc.sections[0]
+        sec.page_width = Twips(11906)
+        sec.left_margin = Twips(454)
+        sec.right_margin = Twips(454)
+
+        p = doc.add_paragraph()._p
+        left_tab, right_tab = ar._compute_header_tabs(doc, p)
+        self.assertEqual(right_tab, 10998)
+        self.assertEqual(left_tab, int(10998 * 0.27))
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from .constants import (
     resolve_safe_json_path,
 )
 from .domains import evaluate_dataset_domains
+from .matcher import evaluate_dataset_matches
 from .signals import build_history_stats, evaluate_dataset_signals
 
 
@@ -618,6 +619,12 @@ def load_dataset(result_dir, jobs_filename=None, details_filename=None, compare_
         )
         signals = evaluate_dataset_signals(jobs_list, details_list, history_stats=history_stats)
         domains = evaluate_dataset_domains(jobs_list, details_list)
+        matches = evaluate_dataset_matches(
+            jobs_list,
+            details_list,
+            domains=domains,
+            annotations=annotations,
+        )
 
         return {
             "result_dir": resolved_dir,
@@ -631,6 +638,7 @@ def load_dataset(result_dir, jobs_filename=None, details_filename=None, compare_
             "details": details_list,
             "signals": signals,
             "domains": domains,
+            "matches": matches,
             "annotations": annotations,
             "diff": diff_map,
             "missing_jobs": missing_jobs,
@@ -785,6 +793,12 @@ def load_dataset(result_dir, jobs_filename=None, details_filename=None, compare_
 
     signals = evaluate_dataset_signals(jobs_list, details_list, history_stats=history_stats)
     domains = evaluate_dataset_domains(jobs_list, details_list)
+    matches = evaluate_dataset_matches(
+        jobs_list,
+        details_list,
+        domains=domains,
+        annotations=annotations,
+    )
 
     return {
         "result_dir": resolved_dir,
@@ -798,6 +812,7 @@ def load_dataset(result_dir, jobs_filename=None, details_filename=None, compare_
         "details": details_list,
         "signals": signals,
         "domains": domains,
+        "matches": matches,
         "annotations": annotations,
         "diff": diff_map,
         "missing_jobs": [],

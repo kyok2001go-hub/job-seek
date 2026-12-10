@@ -304,6 +304,7 @@ export function rebuildMergedRows() {
     const domainInfo = (jid && state.domains && state.domains[jid]) || (state.domains && state.domains[`__idx_${idx}`]) || null;
     const domainTags = (domainInfo && Array.isArray(domainInfo.tags)) ? domainInfo.tags : [];
     const domainItems = (domainInfo && Array.isArray(domainInfo.items)) ? domainInfo.items : [];
+    const matchInfo = (jid && state.matches && state.matches[jid]) || (link && state.matches && state.matches[link]) || (state.matches && state.matches[`__idx_${idx}`]) || null;
     const annKey = annotationKeyForJob(job, detail, idx);
     const annotation = getAnnotation(annKey);
     const diffInfo = (state.diff && state.diff[annKey]) || null;
@@ -332,6 +333,10 @@ export function rebuildMergedRows() {
       domainInfo,
       domainTags,
       domainItems,
+      match: matchInfo,
+      matchScore: matchInfo ? Number(matchInfo.score ?? -1) : -1,
+      matchTemplate: matchInfo ? String(matchInfo.best_template || "") : "",
+      matchTier: matchInfo ? String(matchInfo.route_tier || "") : "",
       hasJd: Boolean(detail && String(detail.jd || "").trim()),
       district,
       exp,
@@ -431,6 +436,7 @@ export async function fetchCatalogAndLoad(jobsFile, detailsFile, compareFile, mo
   state.details = Array.isArray(data.details) ? data.details : [];
   state.signals = (data.signals && typeof data.signals === "object") ? data.signals : {};
   state.domains = (data.domains && typeof data.domains === "object") ? data.domains : {};
+  state.matches = (data.matches && typeof data.matches === "object") ? data.matches : {};
   state.annotations = (data.annotations && typeof data.annotations === "object") ? data.annotations : {};
   state.diff = (data.diff && typeof data.diff === "object") ? data.diff : {};
   state.missingJobs = Array.isArray(data.missing_jobs) ? data.missing_jobs : [];

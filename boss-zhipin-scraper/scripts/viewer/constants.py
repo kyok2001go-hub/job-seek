@@ -59,7 +59,7 @@ MAX_REFRESH_BODY_BYTES = 524288
 MAX_OPEN_FOLDER_BODY_BYTES = 16384
 MAX_ARTIFACT_FILE_BYTES = 262144
 OUTPUT_DOC_EXTS = (".pdf", ".docx")
-ARTIFACT_WHITELIST = ("boss_greeting.txt", "match_analysis.md")
+ARTIFACT_WHITELIST = ("boss_greeting.txt", "match_analysis.md", "patch_note.md")
 _ANNOTATIONS_LOCK = threading.Lock()
 _REFRESH_TARGETS_LOCK = threading.Lock()
 

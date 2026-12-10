@@ -266,12 +266,12 @@ export async function renderModalOutputTab(tabKey, row) {
     return;
   }
 
-  const rawAnalysis = String((artifacts && artifacts.match_analysis) || "").trim();
+  const rawAnalysis = String((artifacts && artifacts.match_analysis) || (artifacts && artifacts.patch_note) || "").trim();
   el.modalBody.appendChild(renderArtifactToolbar(outInfo, rawAnalysis, "复制全文"));
   if (!rawAnalysis) {
     const empty = document.createElement("div");
     empty.className = "jd-missing";
-    empty.textContent = `目录 ${outInfo.latest_dir_name} 中未找到 match_analysis.md。`;
+    empty.textContent = `目录 ${outInfo.latest_dir_name} 中未找到 match_analysis.md 或 patch_note.md。`;
     el.modalBody.appendChild(empty);
     return;
   }

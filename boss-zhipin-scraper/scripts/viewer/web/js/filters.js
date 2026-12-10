@@ -1,5 +1,11 @@
 import { rebuildMergedRows } from "./api.js";
-import { DOMAIN_UNCLASSIFIED_LABEL, NONE_DETAIL_SENTINEL, activeRank } from "./constants.js";
+import {
+  DOMAIN_UNCLASSIFIED_LABEL,
+  MATCH_TEMPLATE_LABELS,
+  MATCH_TIER_LABELS,
+  NONE_DETAIL_SENTINEL,
+  activeRank,
+} from "./constants.js";
 import { el, getAnnotation, getOutputInfo, rowJobId, state } from "./state.js";
 import { renderMissingBanner, renderStats, renderTable } from "./table.js";
 
@@ -100,6 +106,34 @@ export const MULTI_FILTERS = [
     list: el.signalFilterList,
     optionLabel: (val) => `${val} 级`,
   },
+  {
+    key: "matchTemplate",
+    label: "推荐母版",
+    emptyText: "暂无推荐母版",
+    selectedKey: "selectedMatchTemplates",
+    availableKey: "availableMatchTemplates",
+    box: el.matchTemplateFilterBox,
+    btn: el.matchTemplateFilterBtn,
+    menu: el.matchTemplateFilterMenu,
+    selectAllBtn: el.matchTemplateSelectAllBtn,
+    clearBtn: el.matchTemplateClearBtn,
+    list: el.matchTemplateFilterList,
+    optionLabel: (val) => MATCH_TEMPLATE_LABELS[val] || val,
+  },
+  {
+    key: "matchTier",
+    label: "投递档位",
+    emptyText: "暂无投递档位",
+    selectedKey: "selectedMatchTiers",
+    availableKey: "availableMatchTiers",
+    box: el.matchTierFilterBox,
+    btn: el.matchTierFilterBtn,
+    menu: el.matchTierFilterMenu,
+    selectAllBtn: el.matchTierSelectAllBtn,
+    clearBtn: el.matchTierClearBtn,
+    list: el.matchTierFilterList,
+    optionLabel: (val) => MATCH_TIER_LABELS[val] || val,
+  },
 ];
 
 export function syncMultiFilterButton(cfg) {
@@ -110,12 +144,16 @@ export function syncMultiFilterButton(cfg) {
   } else if (cfg.key === "signal") {
     cfg.btn.textContent = `${cfg.label}：${selected.join("/")} ▾`;
     cfg.btn.title = `已选${cfg.label}：${selected.map(v => `${v} 级`).join("、")}`;
-  } else if (selected.length === 1) {
-    cfg.btn.textContent = `${cfg.label}：${selected[0]} ▾`;
-    cfg.btn.title = `已选${cfg.label}：${selected[0]}`;
   } else {
-    cfg.btn.textContent = `${cfg.label}：${selected[0]} 等${selected.length}项 ▾`;
-    cfg.btn.title = `已选${cfg.label}：${selected.join("、")}`;
+    const labelFor = (v) => (cfg.optionLabel ? cfg.optionLabel(v) : v);
+    const firstLabel = labelFor(selected[0]);
+    if (selected.length === 1) {
+      cfg.btn.textContent = `${cfg.label}：${firstLabel} ▾`;
+      cfg.btn.title = `已选${cfg.label}：${firstLabel}`;
+    } else {
+      cfg.btn.textContent = `${cfg.label}：${firstLabel} 等${selected.length}项 ▾`;
+      cfg.btn.title = `已选${cfg.label}：${selected.map(labelFor).join("、")}`;
+    }
   }
   cfg.btn.classList.toggle("filter-active", selected.length > 0);
 }
@@ -257,6 +295,8 @@ export function refreshDynamicFilters() {
   state.availableDegrees = sortDegreeValues(degrees);
   state.availableActives = sortActiveValues(actives);
   state.availableSignals = ["A", "B", "C", "D"];
+  state.availableMatchTemplates = ["M1", "M2", "M3", "NONE"];
+  state.availableMatchTiers = ["DIRECT_SEND", "PATCH_REUSE", "FULL_TAILOR", "SKIP"];
 
   for (const cfg of MULTI_FILTERS) {
     const valid = new Set(state[cfg.availableKey]);
@@ -324,6 +364,8 @@ export function syncFilterHighlights() {
   const degreeActive = state.selectedDegrees.size > 0;
   const activeFilterActive = state.selectedActives.size > 0;
   const signalActive = state.selectedSignals.size > 0;
+  const matchTemplateActive = state.selectedMatchTemplates.size > 0;
+  const matchTierActive = state.selectedMatchTiers.size > 0;
   const starActive = el.starFilter.value !== "";
   const priorityActive = el.priorityFilter.value !== "";
   const statusActive = el.statusFilter.value !== "";
@@ -360,7 +402,7 @@ export function syncFilterHighlights() {
   const anyModified = (
     searchActive || searchJdActive || districtActive || minSalarySelectActive ||
     minSalaryCustomActive || scaleActive || expActive || degreeActive ||
-    activeFilterActive || signalActive || starActive || priorityActive || statusActive ||
+    activeFilterActive || signalActive || matchTemplateActive || matchTierActive || starActive || priorityActive || statusActive ||
     diffActive || resumeActive || sortActive || onlyJdActive
   );
   el.resetFilterBtn.classList.toggle("filter-is-modified", anyModified);
@@ -424,6 +466,12 @@ export function applyFiltersAndRender() {
     if (state.selectedSignals.size > 0) {
       if (!r.signal || !state.selectedSignals.has(r.signalTier)) return false;
     }
+    if (state.selectedMatchTemplates.size > 0) {
+      if (!r.match || !state.selectedMatchTemplates.has(r.matchTemplate)) return false;
+    }
+    if (state.selectedMatchTiers.size > 0) {
+      if (!r.match || !state.selectedMatchTiers.has(r.matchTier)) return false;
+    }
     if (starMode === "starred" && !ann.starred) return false;
     if (starMode === "unstarred" && ann.starred) return false;
     if (priorityMode === "has" && !ann.priority) return false;
@@ -481,6 +529,8 @@ export function applyFiltersAndRender() {
     rows.sort((a, b) => (b.latestScrapedTs || "").localeCompare(a.latestScrapedTs || "") || a.rawIndex - b.rawIndex);
   } else if (sortBy === "signal_desc") {
     rows.sort((a, b) => b.signalScore - a.signalScore || b.activeScore - a.activeScore || (b.minSalary ?? -1) - (a.minSalary ?? -1) || a.rawIndex - b.rawIndex);
+  } else if (sortBy === "match_desc") {
+    rows.sort((a, b) => b.matchScore - a.matchScore || b.signalScore - a.signalScore || a.rawIndex - b.rawIndex);
   } else if (sortBy === "min_desc") {
     rows.sort((a, b) => (b.minSalary ?? -1) - (a.minSalary ?? -1) || (b.maxSalary ?? -1) - (a.maxSalary ?? -1) || a.rawIndex - b.rawIndex);
   } else if (sortBy === "min_asc") {
@@ -536,6 +586,7 @@ export function clearLoadedDatasetForPool() {
   state.details = [];
   state.signals = {};
   state.domains = {};
+  state.matches = {};
   state.availableDomains = [];
   state.domainCounts = new Map();
   state.diff = {};
