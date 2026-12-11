@@ -578,7 +578,7 @@ def audit_narrative_and_sanitation(
 def audit_lengths(
     data: dict[str, Any],
     core_index: int = 0,
-    max_total_chars: int = 1650,
+    max_total_chars: int = 2100,
     max_l2_chars: int = 130,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Audit graded STAR bullet character budgets and overall resume word budget."""
@@ -596,13 +596,13 @@ def audit_lengths(
         bullets = entry.get("bullets") or []
 
         if idx == core_index:
-            if len(bullets) < 3 or len(bullets) > 8:
+            if len(bullets) < 4 or len(bullets) > 8:
                 warnings.append(
                     {
                         "code": "CORE_BULLET_COUNT",
                         "location": f"work_experiences[{idx}]",
                         "count": len(bullets),
-                        "message": f"核心段建议保留 5–7 条一卡一事 Bullet（允许 3–8 条，当前 {len(bullets)} 条）",
+                        "message": f"核心段建议保留 4–7 条一卡一事 Bullet（允许 4–8 条，当前 {len(bullets)} 条）",
                     }
                 )
         elif idx >= 2:
@@ -851,8 +851,10 @@ def _normalize_employer_name(name: str) -> str:
 def audit_required_employers(
     data: dict[str, Any],
     required_employers: list[str],
+    min_recent_bullets: int = 4,
+    recent_employer_count: int = 2,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Enforce that every mandatory employer appears in work_experiences with >= 1 non-empty bullet."""
+    """Enforce mandatory employers and non-empty bullet floor (>= min_recent_bullets for recent employers)."""
     hard_fails: list[dict[str, Any]] = []
     clean_reqs = [e.strip() for e in required_employers if str(e).strip()]
     if not clean_reqs:
@@ -860,6 +862,7 @@ def audit_required_employers(
             "required_employer_total": 0,
             "missing_required_employers": [],
             "empty_employer_bullets_count": 0,
+            "recent_employer_under_min_count": 0,
         }
 
     present_by_norm: dict[str, list[tuple[int, dict[str, Any]]]] = {}
@@ -872,7 +875,8 @@ def audit_required_employers(
 
     missing: list[str] = []
     empty_cnt = 0
-    for req in clean_reqs:
+    under_min_cnt = 0
+    for req_idx, req in enumerate(clean_reqs):
         norm_req = _normalize_employer_name(req)
         matches = present_by_norm.get(norm_req) or []
         if not matches:
@@ -886,12 +890,13 @@ def audit_required_employers(
                 }
             )
             continue
-        has_non_empty = any(
-            str(b or "").strip()
+        non_empty_count = sum(
+            1
             for _idx, exp in matches
             for b in (exp.get("bullets") or [])
+            if str(b or "").strip()
         )
-        if not has_non_empty:
+        if non_empty_count == 0:
             empty_cnt += 1
             first_idx = matches[0][0]
             hard_fails.append(
@@ -902,11 +907,25 @@ def audit_required_employers(
                     "message": f"必留履历雇主 '{req}' 至少须保留 1 条非空工作经历（当前为 0 条）",
                 }
             )
+        elif req_idx < recent_employer_count and min_recent_bullets > 1 and non_empty_count < min_recent_bullets:
+            under_min_cnt += 1
+            first_idx = matches[0][0]
+            hard_fails.append(
+                {
+                    "code": "RECENT_EMPLOYER_TOO_FEW_BULLETS",
+                    "location": f"work_experiences[{first_idx}]",
+                    "company": req,
+                    "count": non_empty_count,
+                    "min_required": min_recent_bullets,
+                    "message": f"最近两份核心工作经历条数不足硬保底：{req} 当前仅 {non_empty_count} 条，须不少于 {min_recent_bullets} 条非空工作经历",
+                }
+            )
 
     return hard_fails, {
         "required_employer_total": len(clean_reqs),
         "missing_required_employers": missing,
         "empty_employer_bullets_count": empty_cnt,
+        "recent_employer_under_min_count": under_min_cnt,
     }
 
 
@@ -1306,8 +1325,9 @@ def run_audit(
     greeting_path: Path | None = None,
     is_headhunter: bool = False,
     core_company: str | None = None,
-    max_total_chars: int = 1650,
+    max_total_chars: int = 2100,
     max_l2_chars: int = 130,
+    min_recent_bullets: int = 4,
     strict_drilldown_only: bool = False,
 ) -> dict[str, Any]:
     """Run all deterministic audit engines and return structured report dict."""
@@ -1422,7 +1442,11 @@ def run_audit(
     redact_fails, redact_metrics = audit_redacted_names(data, effective_redacted, greeting_text=g_text)
     hard_fails.extend(redact_fails)
 
-    emp_fails, emp_metrics = audit_required_employers(data, effective_required_employers)
+    emp_fails, emp_metrics = audit_required_employers(
+        data,
+        effective_required_employers,
+        min_recent_bullets=min_recent_bullets,
+    )
     hard_fails.extend(emp_fails)
 
     passed = len(hard_fails) == 0
@@ -1456,13 +1480,14 @@ def run_audit(
             "required_employer_total": emp_metrics["required_employer_total"],
             "missing_required_employers": emp_metrics["missing_required_employers"],
             "empty_employer_bullets_count": emp_metrics["empty_employer_bullets_count"],
+            "recent_employer_under_min_count": emp_metrics["recent_employer_under_min_count"],
             "greeting_passed": greeting_metrics["greeting_passed"],
         },
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="简历定制确定性前置硬门禁审计脚本（V2.9.2）。")
+    parser = argparse.ArgumentParser(description="简历定制确定性前置硬门禁审计脚本（V2.9.4）。")
     parser.add_argument("--input", required=True, help="tailored_experience.json 路径")
     parser.add_argument("--facts", default=str(DEFAULT_FACTS), help="L1 事实总库 work_facts.md 路径")
     parser.add_argument("--guardrails", default=str(DEFAULT_GUARDRAILS), help="红线文件 guardrails.md 路径")
@@ -1479,8 +1504,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--greeting", default=None, help="boss_greeting.txt 路径")
     parser.add_argument("--is-headhunter", action="store_true", help="按猎头岗位规则校验招呼语")
     parser.add_argument("--core-company", default=None, help="核心公司名（默认取第一段工作经历）")
-    parser.add_argument("--max-total-chars", type=int, default=1650, help="全篇经历总字数预警上限")
+    parser.add_argument("--max-total-chars", type=int, default=2100, help="全篇经历总字数预警上限（V2.9.4 默认 2100）")
     parser.add_argument("--max-l2-chars", type=int, default=130, help="L2 精炼条字数预警上限（V2.9.2 默认 130）")
+    parser.add_argument("--min-recent-bullets", type=int, default=4, help="最近两份工作最少非空工作经历条数硬保底（默认 4）")
     parser.add_argument("--strict-drilldown-only", action="store_true", help="仅加载显式传入的回源文件")
     parser.add_argument("--json-result", action="store_true", help="输出结构化 JSON 报告")
     args = parser.parse_args(argv)
@@ -1533,6 +1559,7 @@ def main(argv: list[str] | None = None) -> int:
             core_company=args.core_company,
             max_total_chars=args.max_total_chars,
             max_l2_chars=args.max_l2_chars,
+            min_recent_bullets=args.min_recent_bullets,
             strict_drilldown_only=args.strict_drilldown_only,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -1553,6 +1580,7 @@ def main(argv: list[str] | None = None) -> int:
             f"P0覆盖={p0_str} | 未核验数字={m['unverified_number_count']} | "
             f"Forbidden泄露={m['forbidden_leak_count']} | 脱敏泄露={m['redacted_name_leak_count']} | "
             f"缺雇主={len(m['missing_required_employers'])} | "
+            f"近两段不足={m['recent_employer_under_min_count']} | "
             f"虚词={m['buzzword_violation_count']} | 抽象前缀={m['abstract_prefix_count']} | "
             f"多事打包={m['multi_topic_packing_count']}"
         )

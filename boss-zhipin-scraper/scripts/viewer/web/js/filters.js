@@ -4,9 +4,10 @@ import {
   MATCH_TEMPLATE_LABELS,
   MATCH_TIER_LABELS,
   NONE_DETAIL_SENTINEL,
+  PROCESS_STATUS_VALUES,
   activeRank,
 } from "./constants.js";
-import { el, getAnnotation, getOutputInfo, rowJobId, state } from "./state.js";
+import { el, getAnnotation, getOutputInfo, rowJobId, saveViewerUiState, state } from "./state.js";
 import { renderMissingBanner, renderStats, renderTable } from "./table.js";
 
 export const MULTI_FILTERS = [
@@ -133,6 +134,19 @@ export const MULTI_FILTERS = [
     clearBtn: el.matchTierClearBtn,
     list: el.matchTierFilterList,
     optionLabel: (val) => MATCH_TIER_LABELS[val] || val,
+  },
+  {
+    key: "status",
+    label: "状态",
+    emptyText: "暂无可选状态",
+    selectedKey: "selectedStatuses",
+    availableKey: "availableStatuses",
+    box: el.statusFilterBox,
+    btn: el.statusFilterBtn,
+    menu: el.statusFilterMenu,
+    selectAllBtn: el.statusSelectAllBtn,
+    clearBtn: el.statusClearBtn,
+    list: el.statusFilterList,
   },
 ];
 
@@ -297,6 +311,7 @@ export function refreshDynamicFilters() {
   state.availableSignals = ["A", "B", "C", "D"];
   state.availableMatchTemplates = ["M1", "M2", "M3", "NONE"];
   state.availableMatchTiers = ["DIRECT_SEND", "PATCH_REUSE", "FULL_TAILOR", "SKIP"];
+  state.availableStatuses = [...PROCESS_STATUS_VALUES];
 
   for (const cfg of MULTI_FILTERS) {
     const valid = new Set(state[cfg.availableKey]);
@@ -353,22 +368,29 @@ export function renderMetaStrip() {
   }
 }
 
+export function hasAnyActiveFilter() {
+  return (
+    el.searchInput.value.trim() !== "" ||
+    el.searchJdCheck.checked ||
+    el.minSalarySelect.value !== "" ||
+    el.minSalaryCustom.value.trim() !== "" ||
+    el.starFilter.value !== "" ||
+    el.priorityFilter.value !== "" ||
+    el.diffFilter.value !== "" ||
+    el.resumeFilter.value !== "" ||
+    el.sortSelect.value !== "default" ||
+    el.onlyJdCheck.checked ||
+    MULTI_FILTERS.some(cfg => state[cfg.selectedKey].size > 0)
+  );
+}
+
 export function syncFilterHighlights() {
   const searchActive = el.searchInput.value.trim() !== "";
   const searchJdActive = el.searchJdCheck.checked;
-  const districtActive = state.selectedDistricts.size > 0;
   const minSalarySelectActive = el.minSalarySelect.value !== "";
   const minSalaryCustomActive = el.minSalaryCustom.value.trim() !== "";
-  const scaleActive = state.selectedScales.size > 0;
-  const expActive = state.selectedExps.size > 0;
-  const degreeActive = state.selectedDegrees.size > 0;
-  const activeFilterActive = state.selectedActives.size > 0;
-  const signalActive = state.selectedSignals.size > 0;
-  const matchTemplateActive = state.selectedMatchTemplates.size > 0;
-  const matchTierActive = state.selectedMatchTiers.size > 0;
   const starActive = el.starFilter.value !== "";
   const priorityActive = el.priorityFilter.value !== "";
-  const statusActive = el.statusFilter.value !== "";
   const diffActive = el.diffFilter.value !== "";
   const resumeActive = el.resumeFilter.value !== "";
   const sortActive = el.sortSelect.value !== "default";
@@ -379,7 +401,6 @@ export function syncFilterHighlights() {
   el.minSalaryCustom.classList.toggle("filter-active", minSalaryCustomActive);
   el.starFilter.classList.toggle("filter-active", starActive);
   el.priorityFilter.classList.toggle("filter-active", priorityActive);
-  el.statusFilter.classList.toggle("filter-active", statusActive);
   el.diffFilter.classList.toggle("filter-active", diffActive);
   el.resumeFilter.classList.toggle("filter-active", resumeActive);
   el.sortSelect.classList.toggle("filter-active", sortActive);
@@ -393,19 +414,12 @@ export function syncFilterHighlights() {
   el.minSalaryCustom.classList.toggle("filter-is-modified", minSalaryCustomActive);
   el.starFilter.classList.toggle("filter-is-modified", starActive);
   el.priorityFilter.classList.toggle("filter-is-modified", priorityActive);
-  el.statusFilter.classList.toggle("filter-is-modified", statusActive);
   el.diffFilter.classList.toggle("filter-is-modified", diffActive);
   el.resumeFilter.classList.toggle("filter-is-modified", resumeActive);
   el.sortSelect.classList.toggle("filter-is-modified", sortActive);
   el.onlyJdPill.classList.toggle("filter-is-modified", onlyJdActive);
 
-  const anyModified = (
-    searchActive || searchJdActive || districtActive || minSalarySelectActive ||
-    minSalaryCustomActive || scaleActive || expActive || degreeActive ||
-    activeFilterActive || signalActive || matchTemplateActive || matchTierActive || starActive || priorityActive || statusActive ||
-    diffActive || resumeActive || sortActive || onlyJdActive
-  );
-  el.resetFilterBtn.classList.toggle("filter-is-modified", anyModified);
+  el.resetFilterBtn.classList.toggle("filter-is-modified", hasAnyActiveFilter());
 }
 
 export function syncFilterPanelCollapseUI() {
@@ -416,6 +430,7 @@ export function syncFilterPanelCollapseUI() {
   if (collapsed && el.filterGrid) {
     el.filterGrid.scrollLeft = 0;
   }
+  saveViewerUiState();
 }
 
 export function syncSelectionControls() {
@@ -427,6 +442,7 @@ export function syncSelectionControls() {
   el.batchStatusBtn.textContent = count > 0 ? `批量修改状态 (${count} 个)` : "批量修改状态";
   el.generateRefreshBtn.textContent = `生成定点更新指令 (${count} 个)`;
   el.generateRefreshBtn.disabled = count === 0;
+  saveViewerUiState();
 }
 
 export function applyFiltersAndRender() {
@@ -437,7 +453,6 @@ export function applyFiltersAndRender() {
   const minK = customK !== "" ? parseFloat(customK) : (el.minSalarySelect.value ? parseFloat(el.minSalarySelect.value) : null);
   const starMode = el.starFilter.value;
   const priorityMode = el.priorityFilter.value;
-  const statusMode = el.statusFilter.value;
   const diffMode = el.diffFilter.value;
   const resumeMode = el.resumeFilter.value;
   const onlyJd = el.onlyJdCheck.checked;
@@ -479,9 +494,7 @@ export function applyFiltersAndRender() {
     if (priorityMode && priorityMode !== "has" && priorityMode !== "empty" && ann.priority !== priorityMode) {
       return false;
     }
-    if (statusMode === "__exclude_ignored__") {
-      if (ann.status === "不考虑") return false;
-    } else if (statusMode && ann.status !== statusMode) {
+    if (state.selectedStatuses.size > 0 && !state.selectedStatuses.has(ann.status)) {
       return false;
     }
     if (diffMode) {
@@ -559,7 +572,6 @@ export function resetFilters() {
   el.minSalaryCustom.value = "";
   el.starFilter.value = "";
   el.priorityFilter.value = "";
-  el.statusFilter.value = "";
   el.diffFilter.value = "";
   el.resumeFilter.value = "";
   el.sortSelect.value = "default";
@@ -574,6 +586,7 @@ export function setViewMode(nextMode) {
   el.modePoolBtn.classList.toggle("active", isPool);
   el.singleControls.style.display = isPool ? "none" : "grid";
   el.poolPickerPanel.classList.toggle("open", isPool);
+  saveViewerUiState();
 }
 
 export function clearLoadedDatasetForPool() {
@@ -596,6 +609,7 @@ export function clearLoadedDatasetForPool() {
   refreshDynamicFilters();
   renderMetaStrip();
   applyFiltersAndRender();
+  saveViewerUiState();
 }
 
 export function updatePoolApplyLabel() {

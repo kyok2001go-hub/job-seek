@@ -220,14 +220,20 @@
           <option value="3">优先级：3</option>
           <option value="empty">未设优先级</option>
         </select>
-        <select class="filter-select" id="statusFilter" aria-label="处理状态筛选">
-          <option value="">状态：全部</option>
-          <option value="__exclude_ignored__">隐藏「不考虑」</option>
-          <option value="待评估">待评估</option>
-          <option value="待投递">待投递</option>
-          <option value="已投递">已投递</option>
-          <option value="不考虑">不考虑</option>
-        </select>
+        <div class="multi-filter" id="statusFilter">
+          <button type="button" class="multi-filter-btn" id="statusFilterBtn" aria-haspopup="true" aria-expanded="false">状态：全部 ▾</button>
+          <div class="multi-filter-menu" id="statusFilterMenu">
+            <div class="multi-filter-head">
+              <span>筛选处理状态（可多选）</span>
+              <div class="multi-filter-head-actions">
+                <button type="button" class="btn btn-sm" id="statusSelectActiveBtn" title="仅选有效跟进状态（排除不考虑与岗位已关闭）">隐藏无效</button>
+                <button type="button" class="btn btn-sm" id="statusSelectAllBtn">全选</button>
+                <button type="button" class="btn btn-sm" id="statusClearBtn">清空</button>
+              </div>
+            </div>
+            <div class="multi-filter-list" id="statusFilterList"></div>
+          </div>
+        </div>
         <select class="filter-select" id="diffFilter" aria-label="变更状态筛选">
           <option value="">变更：全部</option>
           <option value="ADDED">仅看新增</option>
@@ -336,6 +342,7 @@
             <span class="sub-text" id="modalIndexText" style="margin:0 0 0 4px;"></span>
           </div>
           <div class="modal-toolbar-group">
+            <a class="btn btn-sm btn-primary" id="openBossLink" href="#" target="_blank" rel="noopener noreferrer">打开 BOSS 原链接</a>
             <button type="button" class="btn btn-sm modal-output-btn" id="modalOutputFolderBtn" disabled>简历文件：无</button>
             <button type="button" class="btn btn-sm" id="modalStarBtn">☆ 标星</button>
             <select class="priority-select modal-priority-select priority-none" id="modalPrioritySelect" aria-label="弹窗优先级">
@@ -346,11 +353,12 @@
             </select>
             <select class="status-select status-pending" id="modalStatusSelect" aria-label="弹窗处理状态">
               <option value="待评估">待评估</option>
+              <option value="已打招呼待回复">已打招呼待回复</option>
               <option value="待投递">待投递</option>
               <option value="已投递">已投递</option>
               <option value="不考虑">不考虑</option>
+              <option value="岗位已关闭">岗位已关闭</option>
             </select>
-            <a class="btn btn-sm btn-primary" id="openBossLink" href="#" target="_blank" rel="noopener noreferrer">打开 BOSS 原链接</a>
           </div>
         </div>
       </div>
@@ -411,9 +419,11 @@
           <select class="status-select status-pending batch-status-modal-select" id="batchStatusModalSelect" aria-label="批量修改目标处理状态">
             <option value="">请选择状态</option>
             <option value="待评估">待评估</option>
+            <option value="已打招呼待回复">已打招呼待回复</option>
             <option value="待投递">待投递</option>
             <option value="已投递">已投递</option>
             <option value="不考虑">不考虑</option>
+            <option value="岗位已关闭">岗位已关闭</option>
           </select>
         </div>
         <div class="note-modal-footer">
@@ -456,6 +466,36 @@
             <button type="button" class="btn btn-sm" id="batchPriorityCancelBtn">取消</button>
             <button type="button" class="btn btn-sm btn-primary" id="batchPriorityConfirmBtn" disabled>确认设置</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 母版通用打招呼话术弹窗 -->
+  <div class="modal-backdrop note-modal-backdrop" id="masterGreetingModal" role="dialog" aria-modal="true" aria-labelledby="masterGreetingModalTitle">
+    <div class="modal-dialog master-greeting-dialog">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-wrap">
+            <h2 class="modal-title" id="masterGreetingModalTitle">母版通用打招呼话术</h2>
+            <div class="note-modal-subtitle" id="masterGreetingModalSubtitle"></div>
+          </div>
+          <div class="modal-toolbar-group">
+            <button type="button" class="btn btn-sm" id="masterGreetingOpenDirBtn">打开母版目录</button>
+            <button type="button" class="btn btn-sm" id="masterGreetingCloseBtn" aria-label="关闭话术弹窗">关闭 (Esc)</button>
+          </div>
+        </div>
+        <div class="master-greeting-tabs" id="masterGreetingTabs" role="tablist" aria-label="母版话术切换"></div>
+      </div>
+      <div class="modal-body master-greeting-body-wrap">
+        <div class="master-greeting-stale-banner" id="masterGreetingStaleBanner" style="display:none;"></div>
+        <div class="master-greeting-body" id="masterGreetingBody"></div>
+      </div>
+      <div class="note-modal-footer master-greeting-footer">
+        <span class="master-greeting-meta" id="masterGreetingMeta"></span>
+        <div class="modal-toolbar-group">
+          <button type="button" class="btn btn-sm" id="masterGreetingCancelBtn">关闭</button>
+          <button type="button" class="btn btn-sm btn-primary" id="masterGreetingCopyAllBtn">复制全部话术</button>
         </div>
       </div>
     </div>

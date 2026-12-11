@@ -49,7 +49,9 @@ export function renderMissingBanner() {
     return;
   }
   el.missingJobsBanner.classList.add("open");
-  const importantCount = missing.filter(m => m.starred || m.status === "待投递" || m.status === "已投递").length;
+  const importantCount = missing.filter(
+    m => m.starred || m.status === "已打招呼待回复" || m.status === "待投递" || m.status === "已投递"
+  ).length;
   const detailsEl = document.createElement("details");
   const summary = document.createElement("summary");
   summary.style.cursor = "pointer";
@@ -90,9 +92,11 @@ export function renderStats() {
   const tierACount = state.filteredRows.filter(r => r.signalTier === "A").length;
   const flaggedCount = state.filteredRows.filter(r => r.signal && Array.isArray(r.signal.flags) && r.signal.flags.length > 0).length;
   const starredCount = state.filteredRows.filter(r => getAnnotation(r.annKey).starred).length;
+  const greetedCount = state.filteredRows.filter(r => getAnnotation(r.annKey).status === "已打招呼待回复").length;
   const todoCount = state.filteredRows.filter(r => getAnnotation(r.annKey).status === "待投递").length;
   const appliedCount = state.filteredRows.filter(r => getAnnotation(r.annKey).status === "已投递").length;
   const ignoredCount = state.filteredRows.filter(r => getAnnotation(r.annKey).status === "不考虑").length;
+  const closedStatusCount = state.filteredRows.filter(r => getAnnotation(r.annKey).status === "岗位已关闭").length;
   const resumeGeneratedCount = state.filteredRows.filter(r => Boolean(getOutputInfo(rowJobId(r)))).length;
 
   el.statsBadges.textContent = "";
@@ -117,9 +121,15 @@ export function renderStats() {
     items.push(["直投 / 微调", `${directCnt} / ${patchCnt} 条`]);
   }
   items.push(["已标星", `${starredCount} 条`]);
+  if (greetedCount > 0) {
+    items.push(["已打招呼待回复", `${greetedCount} 条`]);
+  }
   items.push(["待投递 / 已投递", `${todoCount} / ${appliedCount} 条`]);
   if (ignoredCount > 0) {
     items.push(["不考虑", `${ignoredCount} 条`]);
+  }
+  if (closedStatusCount > 0) {
+    items.push(["岗位已关闭", `${closedStatusCount} 条`]);
   }
   el.exportCsvBtn.textContent = `导出 CSV (${shown} 条)`;
   el.exportCsvBtn.disabled = shown === 0;
@@ -267,6 +277,9 @@ export function renderTable() {
     const ann = getAnnotation(row.annKey);
     row.annotation = ann;
     const tr = document.createElement("tr");
+    if (ann.status === "岗位已关闭") {
+      tr.classList.add("row-status-closed");
+    }
 
     // 1. 勾选刷新
     const tdSel = document.createElement("td");
@@ -339,7 +352,7 @@ export function renderTable() {
       } else {
         badge.className = "match-badge match-badge-skip";
         const hfCnt = Array.isArray(m.hard_fails) ? m.hard_fails.length : 0;
-        badge.textContent = hfCnt ? `C级跳过（${hfCnt}硬伤）` : "C级跳过";
+        badge.textContent = hfCnt ? `${m.score ?? 0}分 · 跳过（${hfCnt}硬伤）` : `${m.score ?? 0}分 · 跳过`;
       }
       const ts = m.template_scores || {};
       const sub = m.sub_scores || {};

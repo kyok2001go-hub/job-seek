@@ -420,11 +420,12 @@ tbody tr:hover td {
 
 .status-select {
   height: 30px;
-  padding: 0 8px;
+  padding: 0 6px;
   border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 600;
   min-width: 84px;
+  max-width: 100%;
   cursor: pointer;
 }
 
@@ -432,6 +433,12 @@ tbody tr:hover td {
   background: var(--bg-subtle);
   border-color: var(--border-strong);
   color: var(--ink-secondary);
+}
+
+.status-greeted {
+  background: #e0f2fe;
+  border-color: #38bdf8;
+  color: #0369a1;
 }
 
 .status-todo {
@@ -450,6 +457,20 @@ tbody tr:hover td {
   background: #fef2f2;
   border-color: #fca5a5;
   color: #b91c1c;
+}
+
+.status-closed {
+  background: #e2e8f0;
+  border-color: #94a3b8;
+  color: #475569;
+}
+
+tbody tr.row-status-closed {
+  opacity: 0.68;
+}
+
+tbody tr.row-status-closed:hover {
+  opacity: 1;
 }
 
 .priority-select {

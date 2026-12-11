@@ -31,7 +31,7 @@ export const SIGNAL_FLAG_LABELS = {
   LONG_HANGING: "长期挂岗≥30天",
   LOW_ACTIVE: "活跃度偏低",
 };
-export const PROCESS_STATUS_VALUES = ["待评估", "待投递", "已投递", "不考虑"];
+export const PROCESS_STATUS_VALUES = ["待评估", "已打招呼待回复", "待投递", "已投递", "不考虑", "岗位已关闭"];
 export const DEFAULT_PROCESS_STATUS = "待评估";
 export const PRIORITY_VALUES = ["", "1", "2", "3"];
 export const DEFAULT_PRIORITY = "";
@@ -55,6 +55,7 @@ export const MATCH_TIER_SHORT_LABELS = {
   SKIP: "跳过",
 };
 export const LOCAL_ANN_STORAGE_KEY = "boss_viewer_annotations_v1";
+export const VIEWER_UI_STATE_STORAGE_KEY = "boss_viewer_ui_state_v1";
 
 export function safeHttpUrl(url) {
   if (!url || typeof url !== "string") return "";
@@ -169,9 +170,11 @@ export function priorityClassName(priority) {
 }
 
 export function statusClassName(status) {
+  if (status === "已打招呼待回复") return "status-greeted";
   if (status === "待投递") return "status-todo";
   if (status === "已投递") return "status-applied";
   if (status === "不考虑") return "status-ignored";
+  if (status === "岗位已关闭") return "status-closed";
   return "status-pending";
 }
 

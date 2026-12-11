@@ -14,6 +14,7 @@ except ImportError:
 
 DEFAULT_RESULT_DIR = constants.DEFAULT_RESULT_DIR
 DEFAULT_OUTPUT_DIR = constants.DEFAULT_OUTPUT_DIR
+DEFAULT_BASE_RESUMES_DIR = constants.DEFAULT_BASE_RESUMES_DIR
 DEFAULT_HOST = constants.DEFAULT_HOST
 DEFAULT_PORT = constants.DEFAULT_PORT
 WEB_DIR = constants.WEB_DIR
@@ -45,7 +46,10 @@ resolve_safe_static_path = constants.resolve_safe_static_path
 
 scan_output_directory = outputs.scan_output_directory
 read_output_artifacts = outputs.read_output_artifacts
+read_master_greetings = outputs.read_master_greetings
+save_master_custom_greeting = outputs.save_master_custom_greeting
 open_output_folder = outputs.open_output_folder
+open_master_folder = outputs.open_master_folder
 open_local_folder = outputs.open_local_folder
 _match_explorer_window = outputs._match_explorer_window
 _bring_hwnd_to_foreground_win = outputs._bring_hwnd_to_foreground_win

@@ -224,6 +224,49 @@ class ScoreMatcherAndPatchTests(unittest.TestCase):
                 {"ops": [{"op": "delete_bullet", "section": "work_experiences", "entry_index": 0, "bullet_index": 0}]},
             )
 
+    def test_apply_patch_blocks_recent_two_employers_below_four_bullets(self):
+        base = {
+            "work_experiences": [
+                {"company": "公司一", "role": "PM", "period": "2022", "summary": "", "bullets": ["A1", "A2", "A3", "A4", "A5"]},
+                {"company": "公司二", "role": "PM", "period": "2020", "summary": "", "bullets": ["B1", "B2", "B3", "B4"]},
+                {"company": "公司三", "role": "PM", "period": "2019", "summary": "", "bullets": ["C1", "C2"]},
+            ]
+        }
+        # Deleting 1 from 5 -> 4 succeeds
+        patched_5to4, _ = apply_resume_patch.apply_patch_ops(
+            base,
+            {"ops": [{"op": "delete_bullet", "section": "work_experiences", "entry_index": 0, "bullet_index": 4}]},
+        )
+        self.assertEqual(len(patched_5to4["work_experiences"][0]["bullets"]), 4)
+
+        # Deleting 2 from 5 -> 3 raises ValueError
+        with self.assertRaises(ValueError) as ctx_0:
+            apply_resume_patch.apply_patch_ops(
+                base,
+                {
+                    "ops": [
+                        {"op": "delete_bullet", "section": "work_experiences", "entry_index": 0, "bullet_index": 3},
+                        {"op": "delete_bullet", "section": "work_experiences", "entry_index": 0, "bullet_index": 4},
+                    ]
+                },
+            )
+        self.assertIn("4", str(ctx_0.exception))
+
+        # Deleting 1 from 4 on work_experiences[1] raises ValueError
+        with self.assertRaises(ValueError) as ctx_1:
+            apply_resume_patch.apply_patch_ops(
+                base,
+                {"ops": [{"op": "delete_bullet", "section": "work_experiences", "entry_index": 1, "bullet_index": 0}]},
+            )
+        self.assertIn("4", str(ctx_1.exception))
+
+        # Earlier employer (entry_index=2) can be trimmed from 2 -> 1
+        patched_early, _ = apply_resume_patch.apply_patch_ops(
+            base,
+            {"ops": [{"op": "delete_bullet", "section": "work_experiences", "entry_index": 2, "bullet_index": 1}]},
+        )
+        self.assertEqual(patched_early["work_experiences"][2]["bullets"], ["C1"])
+
     def test_v291_gap_brief_carries_canonical_draft_and_priority_rank(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

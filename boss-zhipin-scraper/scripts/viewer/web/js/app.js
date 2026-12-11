@@ -1,14 +1,17 @@
 import {
   batchUpdatePriority,
   batchUpdateStatus,
+  bootstrapFromServer,
   fetchCatalogAndLoad,
   fetchCatalogOnly,
   generateRefreshCommand,
+  openMasterFolder,
   openOutputFolderForJob,
+  preloadMasterGreetings,
   rebuildMergedRows,
   saveAnnotationPatch,
 } from "./api.js";
-import { priorityClassName, statusClassName } from "./constants.js";
+import { PROCESS_STATUS_VALUES, priorityClassName, statusClassName } from "./constants.js";
 import { exportFilteredCsv } from "./csv.js";
 import {
   MULTI_FILTERS,
@@ -16,6 +19,7 @@ import {
   clearLoadedDatasetForPool,
   clearMultiFilterFixedPosition,
   closeAllMultiFilterMenus,
+  hasAnyActiveFilter,
   populateCatalogSelectors,
   refreshDynamicFilters,
   renderMetaStrip,
@@ -30,15 +34,20 @@ import {
   closeModal,
   jumpToModalJdSection,
   openModal,
+  refreshModalMatchCard,
   renderActiveModalTab,
   syncModalAnnotationControls,
 } from "./modal-detail.js";
 import {
+  cancelCustomGreetingEdit,
   closeBatchPriorityModal,
   closeBatchStatusModal,
+  closeMasterGreetingModal,
   closeNoteModal,
+  copyActiveMasterGreetingAll,
   openBatchPriorityModal,
   openBatchStatusModal,
+  openMasterGreetingModal,
   openNoteModal,
   saveNoteFromModal,
 } from "./modals-action.js";
@@ -49,6 +58,7 @@ import {
   hooks,
   loadLocalAnnotations,
   rowJobId,
+  saveViewerUiState,
   showToast,
   state,
 } from "./state.js";
@@ -69,6 +79,11 @@ Object.assign(hooks, {
   syncModalAnnotationControls,
   closeBatchStatusModal,
   closeBatchPriorityModal,
+  openMasterGreetingModal,
+  refreshModalMatchCard,
+  renderPoolPicker,
+  renderTable,
+  syncFilterPanelCollapseUI,
 });
 
 // 事件绑定
@@ -241,7 +256,6 @@ el.importDetailsInput.addEventListener("change", async (e) => {
   el.minSalaryCustom,
   el.starFilter,
   el.priorityFilter,
-  el.statusFilter,
   el.diffFilter,
   el.resumeFilter,
   el.sortSelect,
@@ -284,6 +298,17 @@ for (const cfg of MULTI_FILTERS) {
   cfg.clearBtn.addEventListener("click", () => {
     state[cfg.selectedKey].clear();
     renderMultiFilter(cfg);
+    applyFiltersAndRender();
+  });
+}
+
+if (el.statusSelectActiveBtn) {
+  el.statusSelectActiveBtn.addEventListener("click", () => {
+    const statusCfg = MULTI_FILTERS.find(c => c.key === "status");
+    state.selectedStatuses = new Set(
+      PROCESS_STATUS_VALUES.filter(v => v !== "不考虑" && v !== "岗位已关闭")
+    );
+    if (statusCfg) renderMultiFilter(statusCfg);
     applyFiltersAndRender();
   });
 }
@@ -376,6 +401,7 @@ el.columnDropdown.querySelectorAll("input[data-col]").forEach(cb => {
     if (cb.checked) state.extraCols.add(col);
     else state.extraCols.delete(col);
     renderTable();
+    saveViewerUiState();
   });
 });
 document.addEventListener("click", () => {
@@ -446,6 +472,16 @@ el.noteClearBtn.addEventListener("click", () => {
 });
 el.noteSaveBtn.addEventListener("click", saveNoteFromModal);
 
+el.masterGreetingCloseBtn.addEventListener("click", closeMasterGreetingModal);
+el.masterGreetingCancelBtn.addEventListener("click", closeMasterGreetingModal);
+el.masterGreetingModal.addEventListener("click", (e) => {
+  if (e.target === el.masterGreetingModal) closeMasterGreetingModal();
+});
+el.masterGreetingOpenDirBtn.addEventListener("click", () => {
+  openMasterFolder(state.activeGreetingTemplate || "M1");
+});
+el.masterGreetingCopyAllBtn.addEventListener("click", copyActiveMasterGreetingAll);
+
 el.copyJobIdBtn.addEventListener("click", async () => {
   const row = state.filteredRows[state.activeModalIndex];
   if (!row) return;
@@ -461,6 +497,14 @@ el.copyJdBtn.addEventListener("click", async () => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (el.masterGreetingModal.classList.contains("open")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (state.editingCustomGreetingTpl) cancelCustomGreetingEdit();
+      else closeMasterGreetingModal();
+    }
+    return;
+  }
   if (el.batchPriorityModal.classList.contains("open")) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -502,7 +546,20 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-fetchCatalogAndLoad().catch(err => {
+window.addEventListener("beforeunload", (e) => {
+  saveViewerUiState();
+  const hasPool = state.mode === "pool" && state.poolConfirmedFiles.size > 0;
+  const hasSelection = state.selectedKeys.size > 0;
+  const hasEditing = el.noteModal.classList.contains("open") || Boolean(state.editingCustomGreetingTpl);
+  if (hasPool || hasSelection || hasAnyActiveFilter() || hasEditing) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
+preloadMasterGreetings().catch(() => {});
+
+bootstrapFromServer().catch(err => {
   el.resultDirText.textContent = "加载失败";
   showToast(err.message || "无法连接本地服务");
 });

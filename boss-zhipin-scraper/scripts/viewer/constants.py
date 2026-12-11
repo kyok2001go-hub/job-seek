@@ -17,6 +17,17 @@ DEFAULT_RESULT_DIR = boss.DEFAULT_RESULT_DIR
 DEFAULT_OUTPUT_DIR = os.path.abspath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "resume_studio", "04_outputs")
 )
+DEFAULT_BASE_RESUMES_DIR = os.path.abspath(
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..",
+        "..",
+        "..",
+        "resume_studio",
+        "02_career_base",
+        "base_resumes",
+    )
+)
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 WEB_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "web"))
@@ -46,12 +57,14 @@ FRONTEND_JS_FILES = (
 NONE_DETAIL_SENTINEL = "__none__"
 ANNOTATIONS_FILENAME = "job_annotations.json"
 REFRESH_TARGETS_FILENAME = "refresh_targets.json"
+CUSTOM_GREETINGS_FILENAME = "custom_greetings.json"
 SIDECAR_FILENAMES = frozenset({ANNOTATIONS_FILENAME, REFRESH_TARGETS_FILENAME})
-PROCESS_STATUS_VALUES = ("待评估", "待投递", "已投递", "不考虑")
+PROCESS_STATUS_VALUES = ("待评估", "已打招呼待回复", "待投递", "已投递", "不考虑", "岗位已关闭")
 DEFAULT_PROCESS_STATUS = "待评估"
 PRIORITY_VALUES = ("", "1", "2", "3")
 DEFAULT_PRIORITY = ""
 MAX_NOTE_LENGTH = 2000
+MAX_CUSTOM_GREETING_LENGTH = 2000
 MAX_BATCH_ANNOTATION_KEYS = 500
 MAX_ANNOTATION_BODY_BYTES = 262144
 MAX_REFRESH_TARGETS = 100
@@ -62,6 +75,7 @@ OUTPUT_DOC_EXTS = (".pdf", ".docx")
 ARTIFACT_WHITELIST = ("boss_greeting.txt", "match_analysis.md", "patch_note.md")
 _ANNOTATIONS_LOCK = threading.Lock()
 _REFRESH_TARGETS_LOCK = threading.Lock()
+_CUSTOM_GREETINGS_LOCK = threading.Lock()
 
 DIFF_TRACKED_FIELDS = (
     ("salary", "薪资"),

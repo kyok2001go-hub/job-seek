@@ -297,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="离线提取 BOSS 直聘完整 JD 与人工备注。")
     parser.add_argument("job_ids", nargs="*", help="目标岗位 job_id（支持多个）")
     parser.add_argument("--starred", action="store_true", help="提取全部已标星岗位")
-    parser.add_argument("--status", default=None, help="按标注处理状态过滤，如 待投递 / 待评估 / 已投递 / 不考虑")
+    parser.add_argument("--status", default=None, help="按标注处理状态过滤，如 已打招呼待回复 / 待投递 / 待评估 / 已投递 / 不考虑 / 岗位已关闭")
     parser.add_argument("--result-dir", default=str(DEFAULT_RESULT_DIR), help="job-result 目录路径")
     parser.add_argument("--format", choices=("json", "md", "both"), default="both", help="终端输出格式")
     parser.add_argument("--out", default=None, help="可选：将 JSON 快照写入指定文件（如 jd_snapshot.json）")

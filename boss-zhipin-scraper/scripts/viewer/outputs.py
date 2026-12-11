@@ -6,19 +6,26 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from datetime import datetime
 
 from .constants import (
     ARTIFACT_WHITELIST,
+    CUSTOM_GREETINGS_FILENAME,
+    DEFAULT_BASE_RESUMES_DIR,
     DEFAULT_OUTPUT_DIR,
     MAX_ARTIFACT_FILE_BYTES,
+    MAX_CUSTOM_GREETING_LENGTH,
     OUTPUT_DOC_EXTS,
+    _CUSTOM_GREETINGS_LOCK,
     _format_mtime,
     _is_safe_subdir_name,
     _read_json_safe,
     resolve_safe_output_subdir,
 )
+from .matcher import TEMPLATE_IDS, TEMPLATE_LABELS
 
 
 def _extract_dir_date_int(dir_name):
@@ -408,6 +415,203 @@ def open_output_folder(outputs_dir, payload):
         "dir_name": target_dir_name,
         "path": resolved_path,
         "count": rec.get("count", 1) if rec else 1,
+    }
+
+
+def open_master_folder(base_resumes_dir, payload=None):
+    """Validate optional template id (TEMPLATE_IDS) and open the master base_resumes directory."""
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    raw_tpl = str(payload.get("template") or "").strip().upper()
+    if raw_tpl and raw_tpl not in TEMPLATE_IDS:
+        raise ValueError(f"无效的母版编号，仅支持 {' / '.join(TEMPLATE_IDS)}")
+    resolved_path = os.path.realpath(os.path.expanduser(base_resumes_dir))
+    if not os.path.isdir(resolved_path):
+        raise FileNotFoundError(f"母版目录不存在: {resolved_path}")
+    open_local_folder(resolved_path)
+    return {
+        "ok": True,
+        "template": raw_tpl or "ALL",
+        "dir_name": os.path.basename(resolved_path),
+        "path": resolved_path,
+    }
+
+
+def _resolve_safe_base_file(resolved_base_dir, rel_name):
+    raw = str(rel_name or "").strip()
+    if not raw or os.path.isabs(raw) or "/" in raw or "\\" in raw or raw in (".", ".."):
+        return None
+    candidate = os.path.realpath(os.path.join(resolved_base_dir, raw))
+    if os.path.dirname(candidate) != resolved_base_dir:
+        return None
+    return candidate
+
+
+def _load_custom_greetings_map(resolved_base_dir):
+    store = {}
+    if not resolved_base_dir or not os.path.isdir(resolved_base_dir):
+        return store
+    custom_path = _resolve_safe_base_file(resolved_base_dir, CUSTOM_GREETINGS_FILENAME)
+    if not custom_path or not os.path.isfile(custom_path):
+        return store
+    try:
+        raw = _read_json_safe(custom_path)
+    except (OSError, ValueError):
+        return store
+    if not isinstance(raw, dict):
+        return store
+    src = raw.get("items") if isinstance(raw.get("items"), dict) else raw
+    for tid in TEMPLATE_IDS:
+        entry = src.get(tid)
+        if isinstance(entry, str):
+            text = entry.strip()
+            if text:
+                store[tid] = {"text": text, "updated_at": ""}
+        elif isinstance(entry, dict):
+            text = str(entry.get("text") or "").strip()
+            updated_at = str(entry.get("updated_at") or "").strip()
+            if text:
+                store[tid] = {"text": text, "updated_at": updated_at}
+    return store
+
+
+def read_master_greetings(base_resumes_dir=DEFAULT_BASE_RESUMES_DIR):
+    """Read live M1/M2/M3 master greeting files, custom greetings, and detect resume-newer drift."""
+    resolved_base = os.path.realpath(os.path.expanduser(base_resumes_dir)) if base_resumes_dir else ""
+    dir_exists = bool(resolved_base and os.path.isdir(resolved_base))
+    masters_meta = {}
+    if dir_exists:
+        manifest_path = os.path.realpath(os.path.join(resolved_base, "manifest.json"))
+        if os.path.dirname(manifest_path) == resolved_base and os.path.isfile(manifest_path):
+            try:
+                manifest_data = _read_json_safe(manifest_path)
+                if isinstance(manifest_data, dict) and isinstance(manifest_data.get("masters"), dict):
+                    masters_meta = manifest_data["masters"]
+            except (OSError, ValueError):
+                masters_meta = {}
+
+    custom_map = _load_custom_greetings_map(resolved_base) if dir_exists else {}
+
+    templates = []
+    by_id = {}
+    custom_greetings = {}
+    for tid in TEMPLATE_IDS:
+        meta = masters_meta.get(tid) if isinstance(masters_meta.get(tid), dict) else {}
+        raw_greeting = str(meta.get("greeting_path") or f"{tid}_greeting.txt").strip()
+        raw_json = str(meta.get("json_path") or "").strip()
+
+        g_path = _resolve_safe_base_file(resolved_base, raw_greeting) if dir_exists else None
+        r_path = _resolve_safe_base_file(resolved_base, raw_json) if (dir_exists and raw_json) else None
+
+        exists = False
+        updated_at = ""
+        g_mtime = None
+        content = ""
+        if g_path and os.path.isfile(g_path):
+            exists = True
+            g_mtime = os.path.getmtime(g_path)
+            updated_at = _format_mtime(g_mtime)
+            size = os.path.getsize(g_path)
+            if size > MAX_ARTIFACT_FILE_BYTES:
+                with open(g_path, "r", encoding="utf-8-sig", errors="replace") as f:
+                    content = f.read(MAX_ARTIFACT_FILE_BYTES) + "\n\n...（文件超过 256 KB 显示上限，请点击「打开母版目录」查看全文）"
+            else:
+                with open(g_path, "r", encoding="utf-8-sig", errors="replace") as f:
+                    content = f.read()
+
+        r_mtime = None
+        resume_updated_at = ""
+        if r_path and os.path.isfile(r_path):
+            r_mtime = os.path.getmtime(r_path)
+            resume_updated_at = _format_mtime(r_mtime)
+
+        stale = bool(exists and r_mtime is not None and g_mtime is not None and (r_mtime - g_mtime) > 600)
+        safe_filename = os.path.basename(g_path) if g_path else f"{tid}_greeting.txt"
+        c_entry = custom_map.get(tid) or {}
+        c_text = str(c_entry.get("text") or "").strip()
+        c_updated = str(c_entry.get("updated_at") or "").strip()
+        custom_greetings[tid] = c_text
+
+        rec = {
+            "id": tid,
+            "label": TEMPLATE_LABELS.get(tid, tid),
+            "manifest_label": str(meta.get("label") or TEMPLATE_LABELS.get(tid, tid)),
+            "filename": safe_filename,
+            "exists": exists,
+            "updated_at": updated_at,
+            "resume_updated_at": resume_updated_at,
+            "stale": stale,
+            "content": content,
+            "custom_greeting": c_text,
+            "custom_updated_at": c_updated,
+        }
+        templates.append(rec)
+        by_id[tid] = rec
+
+    return {
+        "ok": True,
+        "base_dir_exists": dir_exists,
+        "base_dir_name": os.path.basename(resolved_base) if resolved_base else "",
+        "templates": templates,
+        "by_id": by_id,
+        "custom_greetings": custom_greetings,
+    }
+
+
+def save_master_custom_greeting(base_resumes_dir, payload):
+    """Validate and atomically save or clear a custom greeting for M1/M2/M3 in custom_greetings.json."""
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    tid = str(payload.get("template") or "").strip().upper()
+    if tid not in TEMPLATE_IDS:
+        raise ValueError(f"无效的母版编号，仅支持 {' / '.join(TEMPLATE_IDS)}")
+    raw_text = payload.get("text")
+    if raw_text is None:
+        raw_text = ""
+    if not isinstance(raw_text, str):
+        raise ValueError("自定义打招呼用语必须是字符串")
+    text = raw_text.strip()
+    if len(text) > MAX_CUSTOM_GREETING_LENGTH:
+        raise ValueError(f"自定义打招呼用语不能超过 {MAX_CUSTOM_GREETING_LENGTH} 字")
+
+    resolved_base = os.path.realpath(os.path.expanduser(base_resumes_dir)) if base_resumes_dir else ""
+    if not resolved_base or not os.path.isdir(resolved_base):
+        raise FileNotFoundError(f"母版目录不存在: {resolved_base}")
+    custom_path = _resolve_safe_base_file(resolved_base, CUSTOM_GREETINGS_FILENAME)
+    if not custom_path:
+        raise ValueError("非法的自定义招呼文件名")
+
+    updated_at = ""
+    with _CUSTOM_GREETINGS_LOCK:
+        store = _load_custom_greetings_map(resolved_base)
+        if text:
+            updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            store[tid] = {"text": text, "updated_at": updated_at}
+        else:
+            store.pop(tid, None)
+        out_payload = {"items": store}
+        fd, tmp_path = tempfile.mkstemp(prefix=".custom_greetings_", suffix=".tmp", dir=resolved_base)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(out_payload, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            os.replace(tmp_path, custom_path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    return {
+        "ok": True,
+        "template": tid,
+        "custom_greeting": text,
+        "custom_updated_at": updated_at,
+        "greetings": read_master_greetings(resolved_base),
     }
 
 

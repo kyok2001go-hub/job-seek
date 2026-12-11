@@ -1,4 +1,9 @@
-import { LOCAL_ANN_STORAGE_KEY, normalizeAnnotation } from "./constants.js";
+import {
+  LOCAL_ANN_STORAGE_KEY,
+  PROCESS_STATUS_VALUES,
+  VIEWER_UI_STATE_STORAGE_KEY,
+  normalizeAnnotation,
+} from "./constants.js";
 
 export const state = {
   catalog: null,
@@ -39,6 +44,8 @@ export const state = {
   availableMatchTemplates: ["M1", "M2", "M3", "NONE"],
   selectedMatchTiers: new Set(),
   availableMatchTiers: ["DIRECT_SEND", "PATCH_REUSE", "FULL_TAILOR", "SKIP"],
+  selectedStatuses: new Set(),
+  availableStatuses: [...PROCESS_STATUS_VALUES],
   detailMapById: new Map(),
   detailMapByLink: new Map(),
   mergedRows: [],
@@ -52,6 +59,13 @@ export const state = {
   outputFolders: { exists: false, by_job_id: {}, by_prefix8: {}, total_folders: 0 },
   artifactsCache: new Map(),
   activeModalTab: "jd",
+  activeGreetingTemplate: "M1",
+  activeGreetingRow: null,
+  masterGreetingsData: null,
+  masterGreetingsLoaded: false,
+  editingCustomGreetingTpl: "",
+  serverBootId: "",
+  restoringUiState: false,
 };
 
 export const el = {
@@ -138,7 +152,13 @@ export const el = {
   matchTierFilterList: document.getElementById("matchTierFilterList"),
   starFilter: document.getElementById("starFilter"),
   priorityFilter: document.getElementById("priorityFilter"),
-  statusFilter: document.getElementById("statusFilter"),
+  statusFilterBox: document.getElementById("statusFilter"),
+  statusFilterBtn: document.getElementById("statusFilterBtn"),
+  statusFilterMenu: document.getElementById("statusFilterMenu"),
+  statusSelectActiveBtn: document.getElementById("statusSelectActiveBtn"),
+  statusSelectAllBtn: document.getElementById("statusSelectAllBtn"),
+  statusClearBtn: document.getElementById("statusClearBtn"),
+  statusFilterList: document.getElementById("statusFilterList"),
   diffFilter: document.getElementById("diffFilter"),
   resumeFilter: document.getElementById("resumeFilter"),
   sortSelect: document.getElementById("sortSelect"),
@@ -207,6 +227,17 @@ export const el = {
   batchPriorityModalSelect: document.getElementById("batchPriorityModalSelect"),
   batchPriorityCancelBtn: document.getElementById("batchPriorityCancelBtn"),
   batchPriorityConfirmBtn: document.getElementById("batchPriorityConfirmBtn"),
+  masterGreetingModal: document.getElementById("masterGreetingModal"),
+  masterGreetingModalTitle: document.getElementById("masterGreetingModalTitle"),
+  masterGreetingModalSubtitle: document.getElementById("masterGreetingModalSubtitle"),
+  masterGreetingOpenDirBtn: document.getElementById("masterGreetingOpenDirBtn"),
+  masterGreetingCloseBtn: document.getElementById("masterGreetingCloseBtn"),
+  masterGreetingTabs: document.getElementById("masterGreetingTabs"),
+  masterGreetingStaleBanner: document.getElementById("masterGreetingStaleBanner"),
+  masterGreetingBody: document.getElementById("masterGreetingBody"),
+  masterGreetingMeta: document.getElementById("masterGreetingMeta"),
+  masterGreetingCopyAllBtn: document.getElementById("masterGreetingCopyAllBtn"),
+  masterGreetingCancelBtn: document.getElementById("masterGreetingCancelBtn"),
   toast: document.getElementById("toast"),
 };
 
@@ -259,6 +290,82 @@ export function saveLocalAnnotations(items) {
   }
 }
 
+export const MULTI_FILTER_STATE_KEYS = [
+  "selectedDistricts",
+  "selectedScales",
+  "selectedDomains",
+  "selectedExps",
+  "selectedDegrees",
+  "selectedActives",
+  "selectedSignals",
+  "selectedMatchTemplates",
+  "selectedMatchTiers",
+  "selectedStatuses",
+];
+
+export function clearViewerUiState() {
+  try {
+    window.localStorage.removeItem(VIEWER_UI_STATE_STORAGE_KEY);
+  } catch {
+    // 忽略浏览器隐私模式存储限制
+  }
+}
+
+export function saveViewerUiState() {
+  if (state.importedMode || state.restoringUiState || !state.serverBootId) return;
+  const multiFilters = {};
+  for (const key of MULTI_FILTER_STATE_KEYS) {
+    multiFilters[key] = state[key] instanceof Set ? Array.from(state[key]) : [];
+  }
+  const snapshot = {
+    boot_id: state.serverBootId,
+    mode: state.mode === "pool" ? "pool" : "single",
+    jobsFile: state.jobsFile || "",
+    detailsFile: state.detailsFile || "",
+    compareFile: state.compareFile || "",
+    poolConfirmedFiles: Array.from(state.poolConfirmedFiles),
+    search: el.searchInput ? el.searchInput.value : "",
+    searchJd: Boolean(el.searchJdCheck && el.searchJdCheck.checked),
+    minSalarySelect: el.minSalarySelect ? el.minSalarySelect.value : "",
+    minSalaryCustom: el.minSalaryCustom ? el.minSalaryCustom.value : "",
+    starFilter: el.starFilter ? el.starFilter.value : "",
+    priorityFilter: el.priorityFilter ? el.priorityFilter.value : "",
+    diffFilter: el.diffFilter ? el.diffFilter.value : "",
+    resumeFilter: el.resumeFilter ? el.resumeFilter.value : "",
+    sortSelect: el.sortSelect ? el.sortSelect.value : "default",
+    onlyJd: Boolean(el.onlyJdCheck && el.onlyJdCheck.checked),
+    filterPanelCollapsed: Boolean(state.filterPanelCollapsed),
+    extraCols: Array.from(state.extraCols),
+    selectedKeys: Array.from(state.selectedKeys),
+    multiFilters,
+  };
+  try {
+    window.localStorage.setItem(VIEWER_UI_STATE_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // 忽略浏览器隐私模式配额限制
+  }
+}
+
+export function loadViewerUiState(expectedBootId) {
+  if (!expectedBootId) {
+    clearViewerUiState();
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(VIEWER_UI_STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || parsed.boot_id !== expectedBootId) {
+      clearViewerUiState();
+      return null;
+    }
+    return parsed;
+  } catch {
+    clearViewerUiState();
+    return null;
+  }
+}
+
 export async function copyTextWithFallback(text, successMessage) {
   try {
     await navigator.clipboard.writeText(text);
@@ -304,4 +411,9 @@ export const hooks = {
   syncModalAnnotationControls: null,
   closeBatchStatusModal: null,
   closeBatchPriorityModal: null,
+  openMasterGreetingModal: null,
+  refreshModalMatchCard: null,
+  renderPoolPicker: null,
+  renderTable: null,
+  syncFilterPanelCollapseUI: null,
 };

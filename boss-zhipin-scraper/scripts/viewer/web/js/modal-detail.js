@@ -1,3 +1,4 @@
+import { openMasterFolder, preloadMasterGreetings, saveAnnotationPatch } from "./api.js";
 import {
   MATCH_TEMPLATE_LABELS,
   MATCH_TIER_LABELS,
@@ -7,7 +8,7 @@ import {
   statusClassName,
 } from "./constants.js";
 import { renderModalOutputTab } from "./modal-artifacts.js";
-import { openNoteModal } from "./modals-action.js";
+import { openMasterGreetingModal, openNoteModal } from "./modals-action.js";
 import {
   copyTextWithFallback,
   createDomainTagElement,
@@ -15,6 +16,7 @@ import {
   getAnnotation,
   getOutputInfo,
   rowJobId,
+  showToast,
   state,
 } from "./state.js";
 import { makeActiveCell, makeDiffBadge } from "./table.js";
@@ -118,7 +120,10 @@ export function syncModalTabsUI(row) {
   if (el.modalJumpMatch) {
     if (row && row.match) {
       const m = row.match;
-      el.modalJumpMatch.textContent = m.best_template === "NONE" ? `C级 · ${m.score}分` : `${m.score}分 · ${m.best_template}`;
+      const bestCode = String(m.best_template || "").trim().toUpperCase();
+      el.modalJumpMatch.textContent = !bestCode || bestCode === "NONE"
+        ? `匹配 ${m.score} 分`
+        : `匹配 ${m.score} 分 · ${bestCode}`;
       el.modalJumpMatch.className = `modal-tab modal-tab-jump modal-tab-match match-tier-${m.route_tier || "SKIP"}`;
       el.modalJumpMatch.title = `定位到离线匹配诊断（${m.route_label || ""}）`;
     } else {
@@ -129,7 +134,7 @@ export function syncModalTabsUI(row) {
   }
   if (el.modalJumpSignal) {
     if (row && row.signal) {
-      el.modalJumpSignal.textContent = `${row.signal.tier} 级 · ${row.signal.score} 分`;
+      el.modalJumpSignal.textContent = `有效性 ${row.signal.tier} · ${row.signal.score}`;
       el.modalJumpSignal.className = `modal-tab modal-tab-jump modal-tab-signal tier-${row.signal.tier}`;
       el.modalJumpSignal.title = `定位到岗位有效性诊断（${row.signal.tier_label || row.signal.tier + "级"}）`;
     } else {
@@ -322,13 +327,17 @@ export function renderModalMatchCardContent(container, row) {
     : (tier === "PATCH_REUSE" ? "match-badge-patch" : (tier === "FULL_TAILOR" ? "match-badge-full" : "match-badge-skip"));
   const badge = document.createElement("span");
   badge.className = `match-badge ${badgeCls}`;
-  badge.textContent = `${m.grade || "B"}级 · ${m.score ?? 0}分 · ${m.route_label || MATCH_TIER_LABELS[tier] || tier}`;
+  badge.textContent = `${m.score ?? 0}分 · ${m.route_label || MATCH_TIER_LABELS[tier] || tier}`;
   titleWrap.appendChild(badge);
 
+  const bestCode = String(m.best_template || "").trim().toUpperCase();
+  const bestDisplay = bestCode && bestCode !== "NONE"
+    ? bestCode
+    : (m.best_template_label || MATCH_TEMPLATE_LABELS.NONE || "无合适母版");
   const tplLabel = document.createElement("span");
-  tplLabel.className = "sub-text";
-  tplLabel.style.margin = "0";
-  tplLabel.textContent = `推荐母版：${m.best_template_label || MATCH_TEMPLATE_LABELS[m.best_template] || m.best_template}`;
+  tplLabel.className = "match-rec-template";
+  tplLabel.textContent = `推荐母版：${bestDisplay}`;
+  tplLabel.title = m.best_template_label || MATCH_TEMPLATE_LABELS[bestCode] || bestDisplay;
   titleWrap.appendChild(tplLabel);
   head.appendChild(titleWrap);
 
@@ -382,14 +391,17 @@ export function renderModalMatchCardContent(container, row) {
   const tplGrid = document.createElement("div");
   tplGrid.className = "match-tpl-grid";
   for (const tid of ["M1", "M2", "M3"]) {
-    const pill = document.createElement("div");
+    const pill = document.createElement("button");
+    pill.type = "button";
     const isBest = m.best_template === tid;
-    pill.className = `match-tpl-pill${isBest ? " is-best" : ""}`;
+    pill.className = `match-tpl-pill match-tpl-btn${isBest ? " is-best" : ""}`;
+    pill.title = `点击打开母版文件夹（${MATCH_TEMPLATE_LABELS[tid] || tid}）`;
     const nameSpan = document.createElement("span");
     nameSpan.textContent = MATCH_TEMPLATE_LABELS[tid] || tid;
     const valSpan = document.createElement("strong");
     valSpan.textContent = `${tplScores[tid] ?? "-"} 分`;
     pill.append(nameSpan, valSpan);
+    pill.addEventListener("click", () => openMasterFolder(tid));
     tplGrid.appendChild(pill);
   }
   const dimPill = document.createElement("div");
@@ -432,7 +444,83 @@ export function renderModalMatchCardContent(container, row) {
   }
 
   card.appendChild(detailMeta);
+
+  const greetingBar = document.createElement("div");
+  greetingBar.className = "match-greeting-bar";
+
+  const greetingLeft = document.createElement("div");
+  greetingLeft.className = "match-greeting-group";
+  const greetingLabel = document.createElement("span");
+  greetingLabel.className = "match-greeting-label";
+  greetingLabel.textContent = "母版通用话术：";
+  greetingLeft.appendChild(greetingLabel);
+
+  const tplKeys = Object.keys(MATCH_TEMPLATE_LABELS).filter(k => k !== "NONE");
+  for (const tid of tplKeys) {
+    const gBtn = document.createElement("button");
+    gBtn.type = "button";
+    const isBest = m.best_template === tid;
+    gBtn.className = `btn btn-sm match-greeting-btn${isBest ? " is-best" : ""}`;
+    gBtn.title = `点击查看并复制 ${MATCH_TEMPLATE_LABELS[tid] || tid} 通用打招呼话术`;
+
+    const txtSpan = document.createElement("span");
+    txtSpan.textContent = `${tid} 招呼语`;
+    gBtn.appendChild(txtSpan);
+    if (isBest) {
+      const recTag = document.createElement("span");
+      recTag.className = "match-greeting-rec-tag";
+      recTag.textContent = "推荐";
+      gBtn.appendChild(recTag);
+    }
+    gBtn.addEventListener("click", () => openMasterGreetingModal(tid, row));
+    greetingLeft.appendChild(gBtn);
+  }
+  greetingBar.appendChild(greetingLeft);
+
+  const customRight = document.createElement("div");
+  customRight.className = "match-custom-greeting-group";
+  const byId = (state.masterGreetingsData && state.masterGreetingsData.by_id) || {};
+  for (const tid of tplKeys) {
+    const cText = byId[tid] ? String(byId[tid].custom_greeting || "").trim() : "";
+    const cBtn = document.createElement("button");
+    cBtn.type = "button";
+    const isBest = m.best_template === tid;
+    if (cText) {
+      cBtn.className = `btn btn-sm match-custom-greeting-btn${isBest ? " is-best" : ""}`;
+      cBtn.textContent = `${tid}自定义招呼`;
+      cBtn.title = `点击直接复制 ${tid} 自定义打招呼用语`;
+      cBtn.addEventListener("click", () => {
+        copyTextWithFallback(cText, `已复制【${tid}自定义招呼】`);
+      });
+    } else {
+      cBtn.className = "btn btn-sm match-custom-greeting-btn is-disabled";
+      cBtn.textContent = `${tid}自定义招呼`;
+      cBtn.setAttribute("aria-disabled", "true");
+      cBtn.title = "请先设置自定义招呼";
+      cBtn.dataset.tip = "请先设置自定义招呼";
+      cBtn.addEventListener("click", () => {
+        showToast("请先设置自定义招呼");
+      });
+    }
+    customRight.appendChild(cBtn);
+  }
+  greetingBar.appendChild(customRight);
+  card.appendChild(greetingBar);
+
+  if (!state.masterGreetingsLoaded && !state.importedMode) {
+    preloadMasterGreetings().catch(() => {});
+  }
+
   container.appendChild(card);
+}
+
+export function refreshModalMatchCard() {
+  if (!el.detailModal.classList.contains("open") || state.activeModalTab !== "jd") return;
+  const row = state.filteredRows[state.activeModalIndex];
+  if (!row) return;
+  const matchSec = document.getElementById("modalMatchCard");
+  if (!matchSec) return;
+  renderModalMatchCardContent(matchSec, row);
 }
 
 export function renderModalJdBody(row) {
@@ -649,10 +737,29 @@ export function renderModalJdBody(row) {
     dCard.appendChild(dHead);
 
     if (row.diff.change_type === "CLOSED") {
+      const closedRow = document.createElement("div");
+      closedRow.className = "diff-closed-row";
       const p = document.createElement("div");
       p.className = "flag-chip";
       p.textContent = row.diff.close_reason || "详情页检测该职位已停止招聘";
-      dCard.appendChild(p);
+      closedRow.appendChild(p);
+      if (getAnnotation(row.annKey).status !== "岗位已关闭") {
+        const markClosedBtn = document.createElement("button");
+        markClosedBtn.type = "button";
+        markClosedBtn.className = "btn btn-sm";
+        markClosedBtn.textContent = "同步标为「岗位已关闭」";
+        markClosedBtn.addEventListener("click", async () => {
+          markClosedBtn.disabled = true;
+          const ok = await saveAnnotationPatch(row, { status: "岗位已关闭" }, "已标记为「岗位已关闭」");
+          if (ok) {
+            markClosedBtn.remove();
+          } else {
+            markClosedBtn.disabled = false;
+          }
+        });
+        closedRow.appendChild(markClosedBtn);
+      }
+      dCard.appendChild(closedRow);
     }
 
     if (row.diff.changes && row.diff.changes.length) {
@@ -756,7 +863,12 @@ export function renderModalNoteCardContent(container, row) {
 
 export function closeModal() {
   el.detailModal.classList.remove("open");
-  if (!el.noteModal.classList.contains("open") && !el.batchStatusModal.classList.contains("open")) {
+  if (
+    !el.noteModal.classList.contains("open")
+    && !el.batchStatusModal.classList.contains("open")
+    && !el.batchPriorityModal.classList.contains("open")
+    && !el.masterGreetingModal.classList.contains("open")
+  ) {
     document.body.classList.remove("modal-open");
   }
   state.activeModalIndex = -1;

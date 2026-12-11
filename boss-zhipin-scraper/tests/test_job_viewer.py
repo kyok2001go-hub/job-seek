@@ -1,11 +1,13 @@
 import csv
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
@@ -1028,7 +1030,8 @@ class JobPoolMergeAndDiffTests(unittest.TestCase):
         html = module.HTML_PAGE
         for marker in (
             'value="不考虑"',
-            'value="__exclude_ignored__"',
+            'id="statusFilterBtn"',
+            "selectedStatuses",
             "status-ignored",
         ):
             self.assertIn(marker, html)
@@ -1152,6 +1155,439 @@ class JobPoolMergeAndDiffTests(unittest.TestCase):
                 server.server_close()
                 thread.join(timeout=2)
 
+    def test_closed_process_status_persistence_filter_and_ui_markers(self):
+        module = load_viewer_module()
+        self.assertIn("岗位已关闭", module.PROCESS_STATUS_VALUES)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            batch = root / "boss_jobs_20261210_1000.json"
+            batch.write_text(
+                json.dumps(
+                    {
+                        "keyword": "AI",
+                        "city": "深圳",
+                        "jobs": [{"job_id": "cls1", "title": "AI PM"}, {"job_id": "cls2", "title": "SaaS PM"}],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                code, res = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "cls1", "status": "岗位已关闭"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(res["item"]["status"], "岗位已关闭")
+
+                bcode, bres = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"keys": ["cls1", "cls2"], "status": "岗位已关闭"},
+                )
+                self.assertEqual(bcode, 200)
+                self.assertEqual(bres["items"]["cls2"]["status"], "岗位已关闭")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        html = module.HTML_PAGE
+        self.assertNotIn("innerHTML", html)
+        for marker in (
+            'value="岗位已关闭"',
+            'id="statusSelectActiveBtn"',
+            "status-closed",
+            "row-status-closed",
+            "同步标为「岗位已关闭」",
+        ):
+            self.assertIn(marker, html)
+
+    def test_open_master_folder_endpoint_validation_and_mock_launch(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            res_dir.mkdir()
+            master_dir = root / "base_resumes"
+            master_dir.mkdir()
+            missing_dir = root / "missing_base_resumes"
+
+            server = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                base_resumes_dir=str(master_dir),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                with mock.patch.object(module.outputs, "open_local_folder") as mock_open:
+                    for tid in ("M1", "M2", "M3"):
+                        code, res = self._post_json(
+                            f"{base_url}/api/open-master-folder",
+                            {"template": tid},
+                        )
+                        self.assertEqual(code, 200)
+                        self.assertTrue(res["ok"])
+                        self.assertEqual(res["template"], tid)
+                        self.assertEqual(res["dir_name"], "base_resumes")
+                    self.assertEqual(mock_open.call_count, 3)
+                    mock_open.assert_called_with(str(master_dir.resolve()))
+
+                for bad_tpl in ("../etc", "M9"):
+                    with self.assertRaises(HTTPError) as ctx:
+                        self._post_json(
+                            f"{base_url}/api/open-master-folder",
+                            {"template": bad_tpl},
+                        )
+                    self.assertEqual(ctx.exception.code, 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+            srv_missing = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                base_resumes_dir=str(missing_dir),
+            )
+            t2 = threading.Thread(target=srv_missing.serve_forever, daemon=True)
+            t2.start()
+            base_url2 = f"http://127.0.0.1:{srv_missing.server_address[1]}"
+            try:
+                with self.assertRaises(HTTPError) as ctx2:
+                    self._post_json(f"{base_url2}/api/open-master-folder", {"template": "M1"})
+                self.assertEqual(ctx2.exception.code, 404)
+            finally:
+                srv_missing.shutdown()
+                srv_missing.server_close()
+                t2.join(timeout=2)
+
+        html = module.HTML_PAGE
+        for marker in ("/api/open-master-folder", "openMasterFolder", "match-tpl-btn"):
+            self.assertIn(marker, html)
+
+    def test_master_greetings_endpoint_live_read_stale_detection_and_security(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            res_dir.mkdir()
+            master_dir = root / "base_resumes"
+            master_dir.mkdir()
+            missing_dir = root / "missing_base_resumes"
+
+            outside_file = root / "outside.txt"
+            outside_file.write_text("SECRET_OUTSIDE_DATA", encoding="utf-8")
+
+            m1_json = master_dir / "M1_ai_eval_application.json"
+            m1_json.write_text("{}", encoding="utf-8")
+            m1_greet = master_dir / "M1_greeting.txt"
+            m1_greet.write_text("【风格 A：业务成果直给版】\nM1初始话术内容测试。\n", encoding="utf-8")
+
+            m2_json = master_dir / "M2_b2b_saas_midplatform.json"
+            m2_json.write_text("{}", encoding="utf-8")
+            m2_greet = master_dir / "M2_greeting.txt"
+            m2_greet.write_text("【风格 A：业务成果直给版】\nM2话术内容测试。\n", encoding="utf-8")
+
+            now = time.time()
+            os.utime(m1_json, (now, now))
+            os.utime(m1_greet, (now, now))
+            os.utime(m2_greet, (now - 1800, now - 1800))
+            os.utime(m2_json, (now, now))
+
+            (master_dir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "masters": {
+                            "M1": {
+                                "label": "M1·AI应用评测（全能版）",
+                                "json_path": "M1_ai_eval_application.json",
+                                "greeting_path": "M1_greeting.txt",
+                            },
+                            "M2": {
+                                "label": "M2·B端SaaS架构与中台管理版",
+                                "json_path": "M2_b2b_saas_midplatform.json",
+                                "greeting_path": "M2_greeting.txt",
+                            },
+                            "M3": {
+                                "label": "M3·越界测试",
+                                "greeting_path": "../outside.txt",
+                            },
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            server = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                base_resumes_dir=str(master_dir),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                with urlopen(f"{base_url}/api/master-greetings", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                    payload = json.loads(resp.read().decode("utf-8"))
+
+                self.assertTrue(payload["ok"])
+                self.assertTrue(payload["base_dir_exists"])
+                by_id = payload["by_id"]
+                self.assertTrue(by_id["M1"]["exists"])
+                self.assertFalse(by_id["M1"]["stale"])
+                self.assertIn("M1初始话术内容测试", by_id["M1"]["content"])
+
+                self.assertTrue(by_id["M2"]["exists"])
+                self.assertTrue(by_id["M2"]["stale"])
+                self.assertTrue(bool(by_id["M2"]["resume_updated_at"]))
+
+                self.assertFalse(by_id["M3"]["exists"])
+                self.assertEqual(by_id["M3"]["content"], "")
+                self.assertNotIn("SECRET_OUTSIDE_DATA", json.dumps(payload, ensure_ascii=False))
+
+                # Hot reload verification without restarting server
+                m1_greet.write_text("【风格 A：业务成果直给版】\nM1热更新后的最新话术。\n", encoding="utf-8")
+                with urlopen(f"{base_url}/api/master-greetings", timeout=5) as resp2:
+                    payload2 = json.loads(resp2.read().decode("utf-8"))
+                self.assertIn("M1热更新后的最新话术", payload2["by_id"]["M1"]["content"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+            srv_missing = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                base_resumes_dir=str(missing_dir),
+            )
+            t2 = threading.Thread(target=srv_missing.serve_forever, daemon=True)
+            t2.start()
+            base_url2 = f"http://127.0.0.1:{srv_missing.server_address[1]}"
+            try:
+                with urlopen(f"{base_url2}/api/master-greetings", timeout=5) as resp_m:
+                    self.assertEqual(resp_m.status, 200)
+                    pm = json.loads(resp_m.read().decode("utf-8"))
+                self.assertFalse(pm["base_dir_exists"])
+                for tid in ("M1", "M2", "M3"):
+                    self.assertFalse(pm["by_id"][tid]["exists"])
+            finally:
+                srv_missing.shutdown()
+                srv_missing.server_close()
+                t2.join(timeout=2)
+
+        html = module.HTML_PAGE
+        self.assertNotIn("innerHTML", html)
+        for marker in (
+            'id="masterGreetingModal"',
+            "match-greeting-bar",
+            "/api/master-greetings",
+            "fetchMasterGreetings",
+            "openMasterGreetingModal",
+        ):
+            self.assertIn(marker, html)
+
+    def test_master_custom_greeting_save_read_clear_and_validation(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            res_dir.mkdir()
+            master_dir = root / "base_resumes"
+            master_dir.mkdir()
+
+            server = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                base_resumes_dir=str(master_dir),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                # 1. Save custom greeting for M1 and verify persistence + GET /api/master-greetings
+                code, res = self._post_json(
+                    f"{base_url}/api/master-custom-greeting",
+                    {"template": "M1", "text": "9年AI产品，主导12+大模型应用0-1落地，期待交流！"},
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["template"], "M1")
+                self.assertEqual(res["custom_greeting"], "9年AI产品，主导12+大模型应用0-1落地，期待交流！")
+                self.assertTrue((master_dir / "custom_greetings.json").is_file())
+
+                with urlopen(f"{base_url}/api/master-greetings", timeout=5) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(
+                    payload["by_id"]["M1"]["custom_greeting"],
+                    "9年AI产品，主导12+大模型应用0-1落地，期待交流！",
+                )
+                self.assertEqual(
+                    payload["custom_greetings"]["M1"],
+                    "9年AI产品，主导12+大模型应用0-1落地，期待交流！",
+                )
+                self.assertEqual(payload["by_id"]["M2"]["custom_greeting"], "")
+
+                # 2. Clear M1 custom greeting via empty text
+                code_clr, res_clr = self._post_json(
+                    f"{base_url}/api/master-custom-greeting",
+                    {"template": "M1", "text": "   "},
+                )
+                self.assertEqual(code_clr, 200)
+                self.assertEqual(res_clr["custom_greeting"], "")
+                self.assertEqual(res_clr["greetings"]["by_id"]["M1"]["custom_greeting"], "")
+
+                # 3. Validation guards: invalid template & oversized text
+                for bad_body in (
+                    {"template": "M9", "text": "hi"},
+                    {"template": "../etc", "text": "hi"},
+                    {"template": "M2", "text": "字" * 2001},
+                ):
+                    with self.assertRaises(HTTPError) as ctx:
+                        self._post_json(f"{base_url}/api/master-custom-greeting", bad_body)
+                    self.assertEqual(ctx.exception.code, 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        html = module.HTML_PAGE
+        self.assertNotIn("innerHTML", html)
+        for marker in (
+            "自定义打招呼用语",
+            "自定义招呼",
+            "请先设置自定义招呼",
+            "/api/master-custom-greeting",
+            "saveMasterCustomGreeting",
+            "match-custom-greeting-btn",
+        ):
+            self.assertIn(marker, html)
+
+    def test_greeted_status_order_persistence_and_multi_select_filter(self):
+        module = load_viewer_module()
+        self.assertIn("已打招呼待回复", module.PROCESS_STATUS_VALUES)
+        self.assertEqual(
+            module.PROCESS_STATUS_VALUES.index("已打招呼待回复"),
+            module.PROCESS_STATUS_VALUES.index("待投递") - 1,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            batch = root / "boss_jobs_20261211_1100.json"
+            batch.write_text(
+                json.dumps(
+                    {
+                        "keyword": "AI",
+                        "city": "深圳",
+                        "jobs": [{"job_id": "grt1", "title": "AI PM"}, {"job_id": "grt2", "title": "SaaS PM"}],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            server = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                code, res = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"key": "grt1", "status": "已打招呼待回复"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(res["item"]["status"], "已打招呼待回复")
+
+                bcode, bres = self._post_json(
+                    f"{base_url}/api/annotations",
+                    {"keys": ["grt1", "grt2"], "status": "已打招呼待回复"},
+                )
+                self.assertEqual(bcode, 200)
+                self.assertEqual(bres["items"]["grt2"]["status"], "已打招呼待回复")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        html = module.HTML_PAGE
+        self.assertNotIn("innerHTML", html)
+        for marker in (
+            "status-greeted",
+            'id="statusFilterBtn"',
+            'id="statusFilterMenu"',
+            'id="statusFilterList"',
+            'id="statusSelectActiveBtn"',
+            "selectedStatuses",
+            "availableStatuses",
+            'value="已打招呼待回复"',
+        ):
+            self.assertIn(marker, html)
+        idx_greeted = html.index('value="已打招呼待回复"')
+        idx_todo = html.index('value="待投递"')
+        self.assertLess(idx_greeted, idx_todo)
+
+    def test_server_boot_id_and_ui_state_persistence_markers(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            srv1 = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            t1 = threading.Thread(target=srv1.serve_forever, daemon=True)
+            t1.start()
+            url1 = f"http://127.0.0.1:{srv1.server_address[1]}"
+            try:
+                with urlopen(f"{url1}/api/files", timeout=5) as r1a:
+                    c1a = json.loads(r1a.read().decode("utf-8"))
+                with urlopen(f"{url1}/api/files", timeout=5) as r1b:
+                    c1b = json.loads(r1b.read().decode("utf-8"))
+                boot1 = c1a.get("server_boot_id", "")
+                self.assertTrue(bool(boot1))
+                self.assertEqual(boot1, c1b.get("server_boot_id"))
+            finally:
+                srv1.shutdown()
+                srv1.server_close()
+                t1.join(timeout=2)
+
+            srv2 = module.create_server(host="127.0.0.1", port=0, result_dir=str(root))
+            t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+            t2.start()
+            url2 = f"http://127.0.0.1:{srv2.server_address[1]}"
+            try:
+                with urlopen(f"{url2}/api/files", timeout=5) as r2:
+                    c2 = json.loads(r2.read().decode("utf-8"))
+                boot2 = c2.get("server_boot_id", "")
+                self.assertTrue(bool(boot2))
+                self.assertNotEqual(boot1, boot2)
+            finally:
+                srv2.shutdown()
+                srv2.server_close()
+                t2.join(timeout=2)
+
+        html = module.HTML_PAGE
+        self.assertNotIn("innerHTML", html)
+        for marker in (
+            "VIEWER_UI_STATE_STORAGE_KEY",
+            "saveViewerUiState",
+            "loadViewerUiState",
+            "bootstrapFromServer",
+            "hasAnyActiveFilter",
+            "beforeunload",
+            "server_boot_id",
+        ):
+            self.assertIn(marker, html)
+
     def test_v24_ui_markers_resume_column_filter_modal_layout_and_tabs(self):
         module = load_viewer_module()
         html = module.HTML_PAGE
@@ -1181,9 +1617,11 @@ class JobPoolMergeAndDiffTests(unittest.TestCase):
         self.assertLess(idx_copy_jd, idx_close)
         self.assertLess(idx_close, html.index('id="modalCompanyRow"'))
 
-        # Verify modalOutputFolderBtn before modalStarBtn
+        # Verify openBossLink before modalOutputFolderBtn before modalStarBtn
+        idx_boss_link = html.index('id="openBossLink"')
         idx_out_btn = html.index('id="modalOutputFolderBtn"')
         idx_star_btn = html.index('id="modalStarBtn"')
+        self.assertLess(idx_boss_link, idx_out_btn)
         self.assertLess(idx_out_btn, idx_star_btn)
 
         # Verify darker grey filter-panel, multi-select scale/exp/degree/active,

@@ -11,7 +11,7 @@
 1. **角色与归因主语审计（Role Inflation & Attribution Check）**：逐条核查含数字或上线成果的条目是否清晰剥离“个人动作”与“团队/平台结果”，严禁暗示个人独立全栈开发、独占全平台用户或亲自训练基座模型/推理框架。
 2. **禁写推断动机（Anti Agent-Inference，V2.5 新增）**：核查 `S/T` 痛点背景是否真实源于事实库或已登记回源原文，禁止保留模型脑补出来的立项动机。
 3. **范围外扩与 `output/outcome` 边界（Scope & Output/Outcome Check，V2.5 强化）**：声明 `0→1` 时须限定具体系统；上线载体（`output`）不得偷换为未经证实的转化/营收效果（`outcome`）。
-4. **口径丢失、脱敏泄露、必留雇主与禁写污染（Metric Drift, Redaction, Timeline & Forbidden Leak）**：核查统计口径定语完整保留，雇主公司名与正式头衔严格一致于 `guardrails.md`，且**全部 5 家必留雇主均完整保留并各自至少包含 1 条非空工作经历**；数字 token 回查、`Forbidden` 零泄露、必留雇主与非空经历检查（`MISSING_REQUIRED_EMPLOYER` / `EMPTY_EMPLOYER_BULLETS`）及 `guardrails.md` 脱敏客户名称零泄露（`REDACTED_NAME_LEAK`）同时交由 `audit_resume.py` 按代码级刚性复核。
+4. **口径丢失、脱敏泄露、必留雇主近两段硬保底与禁写污染（Metric Drift, Redaction, Timeline & Forbidden Leak）**：核查统计口径定语完整保留，雇主公司名与正式头衔严格一致于 `guardrails.md`，且**全部 5 家必留雇主均完整保留，其中最近两份工作（电巢、小鹅通）各自不少于 4 条非空工作经历、其余早期 3 家至少包含 1 条非空工作经历**；数字 token 回查、`Forbidden` 零泄露、必留雇主与近两段条数保底检查（`MISSING_REQUIRED_EMPLOYER` / `EMPTY_EMPLOYER_BULLETS` / `RECENT_EMPLOYER_TOO_FEW_BULLETS`）及 `guardrails.md` 脱敏客户名称零泄露（`REDACTED_NAME_LEAK`）同时交由 `audit_resume.py` 按代码级刚性复核。
 
 ### 反误伤保护铁律（V2.1 新增）
 - **严禁误杀合法行业术语**：审计时必须同步对照 `match_analysis.md` 中的 **`✅ Core Anchor` / `💬 Natural Echo` 清单**。只要候选人在 `work_facts.md` 中确有对应真实动作且未拔高数字/边界，**禁止将合法等价标准术语（如 `产品运营数据看板`、`Onboarding`、`用户生命周期运营`、`大模型（LLM）`、`Workflow`）降级改写回内部土话**；同时注意不必为了塞入 `Natural Echo` 而牺牲大白话清晰度。
@@ -39,9 +39,9 @@
    - **底稿骨架锁定**：若选中的 `[A-1]..[G-n]` 卡片带有 `标准底稿`，核对终稿是否保留了 `≥ 70%–85%` 原文骨架与大白话语义，未擅自推倒重写，也未跨卡合并；
    - **反双事拼盘 & 反生造词**：联动 `audit_resume.py` 的 `DUAL_TOPIC_PACKING`（分号拼接两件交付或 `A与B` 前缀+分号）与 `OBSCURE_JARGON_WARNING`（如 `参考源强约束`、`多营期串扰`、`贯穿…闭环`、`内容隔离复制架构`）全部消警或改回大白话。
 
-- **告警分级裁决与局部锁定自愈闭环（V2.9.2）**：
-  - `Hard Fail` 始终严格要求为 `0`（含 `MISSING_REQUIRED_EMPLOYER`、`EMPTY_EMPLOYER_BULLETS` 时间线必留硬拦截）；若任一条目判定 **`⚠️ 需重构`** 或命中 AI 自拟拼盘/抽象前缀/晦涩词告警，**锁定其余已通过条目原文不变**，优先查阅本卡 `对应内容概述`（L1.5）或 Step 2.5 已回源细节重写报错条目并输出 `changes` 摘要，重跑左门禁与 `audit_resume.py`；
-  - **底稿原生 Warning 克制放行**：若 `L1_LENGTH_OUT_OF_WINDOW`、`L2_LENGTH_OVER_BUDGET`、`MULTI_TOPIC_PACKING` 或 `DUAL_TOPIC_PACKING` 仅源于直接引用用户定稿 `标准底稿` 原文，**不**强制破坏性重写，仅当 `assemble_resume.py --max-pages 2` 实测 `over_page: true` 时做最小幅度连词压缩。
+- **告警分级裁决与局部锁定自愈闭环（V2.9.4）**：
+  - `Hard Fail` 始终严格要求为 `0`（含 `MISSING_REQUIRED_EMPLOYER`、`EMPTY_EMPLOYER_BULLETS`、`RECENT_EMPLOYER_TOO_FEW_BULLETS` 时间线与近两段 ≥ 4 条硬拦截）；若任一条目判定 **`⚠️ 需重构`** 或命中 AI 自拟拼盘/抽象前缀/晦涩词告警，**锁定其余已通过条目原文不变**，优先查阅本卡 `对应内容概述`（L1.5）或 Step 2.5 已回源细节重写报错条目并输出 `changes` 摘要，重跑左门禁与 `audit_resume.py`；
+  - **底稿原生 Warning 克制放行**：若 `L1_LENGTH_OUT_OF_WINDOW`、`L2_LENGTH_OVER_BUDGET`、`MULTI_TOPIC_PACKING` 或 `DUAL_TOPIC_PACKING` 仅源于直接引用用户定稿 `标准底稿` 原文，**不**强制破坏性重写，仅当 `assemble_resume.py --max-pages 3` 实测 `over_page: true`（超过 3 页）时做最小幅度连词压缩。
 
 ---
 
@@ -54,8 +54,8 @@
    - **达标标准**：表格中的 **3–5 个 `Core Anchor` 必须 100% 命中**（缺 1 个触发 `CORE_ANCHOR_MISSED` 硬拦截）；`Natural Echo` 不设 80% 强制及格线，仅作自然附着参考（若接入旧版 3 列 `Safe-to-Echo` 表格则自动向后兼容 ≥ 80% 校验）。
 2. **`focus_highlights.md` P0 重点覆盖门禁（支持集中优先级表 & 旧 `[P0-x]`）**：
    - 自动解析文末 `## 最终全局优先级` 总表对应的 `[A-1]..[G-n]` 卡片（并 100% 向后兼容旧版 `[P0-x]`），比对主要经历命中的 P0 条目数（未入表卡片归入 `UNRANKED`，不计入 P0 保底数）；正常情况须 **≥ 2 条 P0 亮点入选**（若低于 2 条且未在 JSON 填写 `highlight_override_reason`，触发 `P0_HIGHLIGHT_MISSED` 告警或 `--strict-focus` 硬拦截）。
-3. **单条关键词密度上限与底稿友好字数预算（V2.9.2）**：
-   - 单条 Bullet 命中的独立关键词原则上 **≤ 4 个**（`≥ 5` 个触发 `HIGH_KEYWORD_DENSITY`）；L1 单事条硬窗放宽为 **45–150 字**（建议 `50–125` 字）、L2 默认上限 **`130 字`**、个人项目条目上限 **`150 字`**、核心段允许 **3–8 条**（推荐 5–7 条）。
+3. **单条关键词密度上限与底稿友好 3 页弹性字数预算（V2.9.4）**：
+   - 单条 Bullet 命中的独立关键词原则上 **≤ 4 个**（`≥ 5` 个触发 `HIGH_KEYWORD_DENSITY`）；L1 单事条硬窗为 **45–150 字**（建议 `50–125` 字）、L2 默认上限 **`130 字`**、个人项目条目上限 **`150 字`**、核心段允许 **4–8 条**（推荐 `4–7` 条，且电巢/小鹅通各硬保底 **≥ 4 条**），全篇总字数默认预警线上调至 **`2100`**。
 4. **未达标局部自愈闭环**：若 `CORE_ANCHOR_MISSED` 或 `P0_HIGHLIGHT_MISSED` 未通过，锁定其余未改条目，仅对局部措辞或补位条目修正 1 轮后重跑 `audit_resume.py`。
 
 ---

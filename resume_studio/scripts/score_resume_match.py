@@ -345,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-dir", default=str(DEFAULT_BASE_DIR), help="母版目录 base_resumes/")
     parser.add_argument("--outputs-dir", default=str(DEFAULT_OUTPUTS_DIR), help="历史简历输出目录 04_outputs/")
     parser.add_argument("--starred", action="store_true", help="仅评估已标星岗位")
-    parser.add_argument("--status", default=None, help="按标注状态筛选，如 待投递")
+    parser.add_argument("--status", default=None, help="按标注状态筛选，如 已打招呼待回复 / 待投递")
     parser.add_argument("--min-score", type=int, default=None, help="最低匹配分过滤")
     parser.add_argument("--tier", default=None, choices=("DIRECT_SEND", "PATCH_REUSE", "FULL_TAILOR", "SKIP"), help="按路由档位过滤")
     parser.add_argument("--top", type=int, default=30, help="排行榜展示条数上限")

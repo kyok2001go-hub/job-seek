@@ -1,5 +1,6 @@
 import {
   DEFAULT_PROCESS_STATUS,
+  NONE_DETAIL_SENTINEL,
   activeRank,
   annotationKeyForJob,
   formatTimestampDisplay,
@@ -10,11 +11,14 @@ import {
   splitTags,
 } from "./constants.js";
 import {
+  MULTI_FILTER_STATE_KEYS,
   el,
   getAnnotation,
   getOutputInfo,
   hooks,
+  loadViewerUiState,
   saveLocalAnnotations,
+  saveViewerUiState,
   showToast,
   state,
 } from "./state.js";
@@ -45,6 +49,68 @@ export async function openOutputFolderForJob(jobId) {
     showToast(`已打开最新简历文件夹：${data.dir_name || info.latest_dir_name}`);
   } catch (err) {
     showToast(err.message || "打开简历文件夹失败");
+  }
+}
+
+export async function openMasterFolder(templateId) {
+  const tid = String(templateId || "").trim().toUpperCase();
+  if (state.importedMode && (!state.outputFolders || !state.outputFolders.exists)) {
+    showToast("纯本地导入模式无法打开本地目录，请通过 job_viewer.py 服务访问");
+    return;
+  }
+  try {
+    const resp = await fetch("/api/open-master-folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ template: tid }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || "打开母版文件夹失败");
+    }
+    showToast(`已打开母版文件夹（${tid || "ALL"}）：${data.dir_name || "base_resumes"}`);
+  } catch (err) {
+    showToast(err.message || "打开母版文件夹失败");
+  }
+}
+
+export async function fetchMasterGreetings() {
+  const resp = await fetch("/api/master-greetings", { cache: "no-store" });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || "读取母版打招呼话术失败");
+  }
+  return data;
+}
+
+export async function saveMasterCustomGreeting(templateId, text) {
+  const resp = await fetch("/api/master-custom-greeting", {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({
+      template: String(templateId || "").trim().toUpperCase(),
+      text: String(text || ""),
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || "保存自定义打招呼用语失败");
+  }
+  return data;
+}
+
+export async function preloadMasterGreetings() {
+  if (state.importedMode && (!state.outputFolders || !state.outputFolders.exists)) {
+    return null;
+  }
+  try {
+    const data = await fetchMasterGreetings();
+    state.masterGreetingsData = data;
+    state.masterGreetingsLoaded = true;
+    hooks.refreshModalMatchCard?.();
+    return data;
+  } catch {
+    return null;
   }
 }
 
@@ -355,6 +421,7 @@ export async function fetchCatalogOnly() {
   if (!catalogResp.ok) throw new Error("获取目录文件列表失败");
   const catalog = await catalogResp.json();
   state.catalog = catalog;
+  state.serverBootId = String(catalog.server_boot_id || "").trim();
   state.outputFolders = catalog.output_folders || { exists: false, by_job_id: {}, by_prefix8: {}, total_folders: 0 };
   state.artifactsCache.clear();
   const validSet = new Set((catalog.jobs_files || []).map(f => f.filename));
@@ -373,6 +440,7 @@ export async function fetchCatalogAndLoad(jobsFile, detailsFile, compareFile, mo
   if (!catalogResp.ok) throw new Error("获取目录文件列表失败");
   const catalog = await catalogResp.json();
   state.catalog = catalog;
+  state.serverBootId = String(catalog.server_boot_id || "").trim();
   state.outputFolders = catalog.output_folders || { exists: false, by_job_id: {}, by_prefix8: {}, total_folders: 0 };
   state.artifactsCache.clear();
   state.importedMode = false;
@@ -446,6 +514,92 @@ export async function fetchCatalogAndLoad(jobsFile, detailsFile, compareFile, mo
   hooks.refreshDynamicFilters?.();
   hooks.renderMetaStrip?.();
   hooks.applyFiltersAndRender?.();
+}
+
+export async function bootstrapFromServer() {
+  state.restoringUiState = true;
+  let restoredMsg = "";
+  try {
+    const catalog = await fetchCatalogOnly();
+    const saved = loadViewerUiState(state.serverBootId);
+    if (!saved) {
+      await fetchCatalogAndLoad();
+      return;
+    }
+
+    if (el.searchInput) el.searchInput.value = String(saved.search || "");
+    if (el.searchJdCheck) el.searchJdCheck.checked = Boolean(saved.searchJd);
+    if (el.minSalarySelect) el.minSalarySelect.value = String(saved.minSalarySelect || "");
+    if (el.minSalaryCustom) el.minSalaryCustom.value = String(saved.minSalaryCustom || "");
+    if (el.starFilter) el.starFilter.value = String(saved.starFilter || "");
+    if (el.priorityFilter) el.priorityFilter.value = String(saved.priorityFilter || "");
+    if (el.diffFilter) el.diffFilter.value = String(saved.diffFilter || "");
+    if (el.resumeFilter) el.resumeFilter.value = String(saved.resumeFilter || "");
+    if (el.sortSelect) el.sortSelect.value = String(saved.sortSelect || "default");
+    if (el.onlyJdCheck) el.onlyJdCheck.checked = Boolean(saved.onlyJd);
+
+    state.filterPanelCollapsed = Boolean(saved.filterPanelCollapsed);
+    hooks.syncFilterPanelCollapseUI?.();
+
+    const extraColsSet = new Set(Array.isArray(saved.extraCols) ? saved.extraCols : []);
+    state.extraCols = extraColsSet;
+    if (el.columnDropdown) {
+      el.columnDropdown.querySelectorAll("input[data-col]").forEach(cb => {
+        const col = cb.getAttribute("data-col");
+        cb.checked = extraColsSet.has(col);
+      });
+    }
+
+    const savedMulti = (saved.multiFilters && typeof saved.multiFilters === "object") ? saved.multiFilters : {};
+    for (const key of MULTI_FILTER_STATE_KEYS) {
+      const arr = Array.isArray(savedMulti[key]) ? savedMulti[key] : [];
+      state[key] = new Set(arr);
+    }
+
+    const validJobs = new Set((catalog.jobs_files || []).map(f => f.filename));
+    const validDetails = new Set((catalog.details_files || []).map(f => f.filename));
+
+    if (saved.mode === "pool") {
+      const keptPool = (Array.isArray(saved.poolConfirmedFiles) ? saved.poolConfirmedFiles : [])
+        .filter(f => validJobs.has(f));
+      if (keptPool.length > 0) {
+        await fetchCatalogAndLoad(keptPool.join(","), undefined, undefined, "pool");
+        restoredMsg = `已恢复上次多批次合并池（${keptPool.length} 批）与筛选状态`;
+      } else {
+        state.poolConfirmedFiles.clear();
+        state.poolDraftFiles.clear();
+        state.poolEditing = false;
+        hooks.setViewMode?.("pool");
+        hooks.clearLoadedDatasetForPool?.();
+        hooks.renderPoolPicker?.(catalog);
+        restoredMsg = "已恢复多批次合并池视图与筛选状态";
+      }
+    } else {
+      const targetJobs = validJobs.has(saved.jobsFile) ? saved.jobsFile : undefined;
+      const targetDetails = (saved.detailsFile === NONE_DETAIL_SENTINEL || validDetails.has(saved.detailsFile))
+        ? saved.detailsFile
+        : undefined;
+      const targetCompare = (saved.compareFile === "" || validJobs.has(saved.compareFile))
+        ? saved.compareFile
+        : undefined;
+      await fetchCatalogAndLoad(targetJobs, targetDetails, targetCompare, "single");
+      restoredMsg = "已恢复上次浏览批次、筛选与勾选状态";
+    }
+
+    const savedSelected = Array.isArray(saved.selectedKeys) ? saved.selectedKeys : [];
+    if (savedSelected.length && state.mergedRows.length) {
+      const validKeys = new Set(state.mergedRows.map(r => r.annKey));
+      state.selectedKeys = new Set(savedSelected.filter(k => validKeys.has(k)));
+      hooks.renderTable?.();
+      hooks.syncSelectionControls?.();
+    }
+  } finally {
+    state.restoringUiState = false;
+    saveViewerUiState();
+  }
+  if (restoredMsg) {
+    showToast(restoredMsg);
+  }
 }
 
 export async function generateRefreshCommand() {

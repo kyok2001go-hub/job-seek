@@ -61,6 +61,8 @@ def format_experience_markdown(data: dict[str, Any]) -> str:
 def apply_patch_ops(
     base_data: dict[str, Any],
     ops_payload: dict[str, Any],
+    min_recent_bullets: int = 4,
+    recent_employer_count: int = 2,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Apply patch ops while locking company/name/role/period and untouched bullets verbatim."""
     if not isinstance(base_data, dict):
@@ -80,12 +82,16 @@ def apply_patch_ops(
     if ops_payload.get("highlight_override_reason") is not None:
         patched["highlight_override_reason"] = str(ops_payload["highlight_override_reason"]).strip()
 
-    # Count original bullets for locked ratio calculation
+    # Count original bullets for locked ratio calculation and recent-employer floor check
     total_base_bullets = 0
+    initial_work_non_empty: dict[int, int] = {}
     for sec in ALLOWED_SECTIONS:
-        for entry in patched.get(sec) or []:
+        for idx, entry in enumerate(patched.get(sec) or []):
             if isinstance(entry, dict):
-                total_base_bullets += len(entry.get("bullets") or [])
+                bullets = entry.get("bullets") or []
+                total_base_bullets += len(bullets)
+                if sec == "work_experiences":
+                    initial_work_non_empty[idx] = sum(1 for b in bullets if str(b or "").strip())
 
     # Partition deletes separately so bullet indices apply stably to pre-delete positions
     non_delete_ops: list[dict[str, Any]] = []
@@ -185,6 +191,15 @@ def apply_patch_ops(
             if not remaining_non_empty:
                 raise ValueError(
                     f"禁止删除 {sec}[{e_idx}] 的最后一条工作经历（每家雇主须至少保留 1 条以保障时间线完整）"
+                )
+            if (
+                e_idx < recent_employer_count
+                and min_recent_bullets > 1
+                and initial_work_non_empty.get(e_idx, 0) >= min_recent_bullets
+                and len(remaining_non_empty) < min_recent_bullets
+            ):
+                raise ValueError(
+                    f"禁止删除 {sec}[{e_idx}] 的条目：最近两份工作须至少保留 {min_recent_bullets} 条非空工作经历（当前剩 {len(remaining_non_empty)} 条）"
                 )
         old_text = bullets.pop(b_idx)
         touched_bullet_keys.add((sec, e_idx, b_idx))

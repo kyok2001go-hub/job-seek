@@ -849,7 +849,7 @@ class AuditResumeTests(unittest.TestCase):
 
     def test_required_employers_timeline_hard_fail_and_pass(self):
         guard_with_5 = """# Guardrails
-- **必留完整履历雇主（时间线硬红线）**：`深圳市电巢科技有限公司`、`小鹅通网络技术有限责任公司`、`蜜蜂TV（深圳）科技有限责任公司`、`天宇网络技术股份有限公司`、`创科集团 TTi Group`（必须保留全部 5 家雇主且每家至少 1 条经历）。
+- **必留完整履历雇主（时间线硬红线）**：`深圳市电巢科技有限公司`、`小鹅通网络技术有限责任公司`、`蜜蜂TV（深圳）科技有限责任公司`、`天宇网络技术股份有限公司`、`创科集团 TTi Group`（必须保留全部 5 家雇主，最近两份工作各自不少于 4 条、其余每家至少 1 条非空工作经历）。
 """
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -858,23 +858,34 @@ class AuditResumeTests(unittest.TestCase):
             guard_p.write_text(guard_with_5, encoding="utf-8")
             facts_p.write_text(SAMPLE_FACTS, encoding="utf-8")
 
-            def _base_works(include_tti=True, empty_b=False):
+            dianchao_4 = [
+                "**AI知识库从0到1（0-1）**：落地知识库闭环并覆盖100门课程，服务32家租户完成40版本零延期。",
+                "**AI应用Workflow编排**：围绕企业培训场景搭建AI问答工作流，实现单迭代Bug低于2%的稳定交付。",
+                "**技能测评拉新运营**：策划企业技能挑战赛，上线3天吸引1,000+登录用户参与认证。",
+                "**SaaS多版本敏捷交付**：推进2024年25版本与2025年15版本迭代上线，线上重大Bug为0。",
+            ]
+            xiaoetong_4 = [
+                "**课程中台解耦**：梳理100门课程架构解耦，支撑多课程形态权限查询与学习归因。",
+                "**训练营产品从0到1（0-1）**：聚焦企业与商家运营痛点，推动新课程形态与学习闭环上线。",
+                "**商家后台批量提效**：优化课程批量构建与管理流程，保障服务32家活跃租户稳定交付。",
+                "**高频体验专项迭代**：建立每周专项优化机制，保持单迭代线上问题低于2%。",
+            ]
+
+            def _base_works(include_tti=True, empty_b=False, first_n=4, second_n=4):
                 items = [
                     {
                         "company": "深圳市电巢科技有限公司",
                         "role": "AI 产品经理",
                         "period": "2022.10 - 2026.11",
                         "summary": "",
-                        "bullets": [
-                            "**AI知识库从0到1（0-1）**：落地知识库闭环并覆盖100门课程，服务32家租户完成40版本零延期。"
-                        ],
+                        "bullets": list(dianchao_4[:first_n]),
                     },
                     {
                         "company": "小鹅通网络技术有限责任公司",
                         "role": "产品经理",
                         "period": "2020.07 - 2022.05",
                         "summary": "",
-                        "bullets": [] if empty_b else ["**课程中台解耦**：梳理100门课程架构解耦。"],
+                        "bullets": [] if empty_b else list(xiaoetong_4[:second_n]),
                     },
                     {
                         "company": "蜜蜂 TV（深圳）科技有限责任公司",
@@ -920,7 +931,37 @@ class AuditResumeTests(unittest.TestCase):
             self.assertEqual([hf["code"] for hf in rep_empty["hard_fails"]], ["EMPTY_EMPLOYER_BULLETS"])
             self.assertEqual(rep_empty["metrics"]["empty_employer_bullets_count"], 1)
 
-            # 3) All 5 employers present (including spacing variant on 蜜蜂 TV) & >= 1 bullet each -> Pass
+            # 3) Recent employers (< 4 bullets) -> Hard Fail RECENT_EMPLOYER_TOO_FEW_BULLETS
+            p_under_first = root / "under_first.json"
+            p_under_first.write_text(json.dumps({"work_experiences": _base_works(first_n=3, second_n=4), "project_experiences": []}, ensure_ascii=False), encoding="utf-8")
+            rep_uf = ar.run_audit(input_path=p_under_first, facts_path=facts_p, guardrails_path=guard_p, strict_drilldown_only=True)
+            self.assertFalse(rep_uf["passed"])
+            self.assertEqual(rep_uf["exit_code"], 2)
+            self.assertEqual([hf["code"] for hf in rep_uf["hard_fails"]], ["RECENT_EMPLOYER_TOO_FEW_BULLETS"])
+            self.assertEqual(rep_uf["metrics"]["recent_employer_under_min_count"], 1)
+
+            p_under_second = root / "under_second.json"
+            p_under_second.write_text(json.dumps({"work_experiences": _base_works(first_n=4, second_n=2), "project_experiences": []}, ensure_ascii=False), encoding="utf-8")
+            rep_us = ar.run_audit(input_path=p_under_second, facts_path=facts_p, guardrails_path=guard_p, strict_drilldown_only=True)
+            self.assertFalse(rep_us["passed"])
+            self.assertEqual(rep_us["exit_code"], 2)
+            self.assertEqual([hf["code"] for hf in rep_us["hard_fails"]], ["RECENT_EMPLOYER_TOO_FEW_BULLETS"])
+            self.assertEqual(rep_us["metrics"]["recent_employer_under_min_count"], 1)
+
+            # 4) Explicit min_recent_bullets=1 override allows 2 / 2 / 1 / 1 / 1
+            p_override = root / "override.json"
+            p_override.write_text(json.dumps({"work_experiences": _base_works(first_n=2, second_n=2), "project_experiences": []}, ensure_ascii=False), encoding="utf-8")
+            rep_ov = ar.run_audit(
+                input_path=p_override,
+                facts_path=facts_p,
+                guardrails_path=guard_p,
+                min_recent_bullets=1,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_ov["passed"])
+            self.assertEqual(rep_ov["metrics"]["recent_employer_under_min_count"], 0)
+
+            # 5) All 5 employers present (including spacing variant on 蜜蜂 TV) & 4/4/1/1/1 bullets -> Pass
             p_ok = root / "ok.json"
             p_ok.write_text(json.dumps({"work_experiences": _base_works(include_tti=True, empty_b=False), "project_experiences": []}, ensure_ascii=False), encoding="utf-8")
             rep_ok = ar.run_audit(input_path=p_ok, facts_path=facts_p, guardrails_path=guard_p, strict_drilldown_only=True)
@@ -929,6 +970,32 @@ class AuditResumeTests(unittest.TestCase):
             self.assertEqual(rep_ok["metrics"]["required_employer_total"], 5)
             self.assertEqual(rep_ok["metrics"]["missing_required_employers"], [])
             self.assertEqual(rep_ok["metrics"]["empty_employer_bullets_count"], 0)
+            self.assertEqual(rep_ok["metrics"]["recent_employer_under_min_count"], 0)
+
+    def test_v294_default_max_total_chars_budget_2100(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Build 1,850 chars (over old 1650 cap, under new 2100 cap) -> no OVER_CHAR_BUDGET
+            chunk = "支持100门课程体系上线与32家租户稳定运行" + "的迭代机制建设说明内容" * 10
+            bullets_1850 = [f"**专项{i}**：{chunk}" for i in range(4)]
+            res = _make_resume(bullets_0=bullets_1850)
+            total_len = sum(len(ar._strip_bold_markers(b)) for b in bullets_1850)
+            self.assertGreater(total_len, 500)
+            # Explicitly scale to ~1850 chars cleanly
+            long_b = "**企业级知识库**：服务32家租户并覆盖100门课程，" + "完善工作流验证" * 60
+            res_1850 = _make_resume(bullets_0=[long_b, long_b, long_b, long_b])
+            res_2150 = _make_resume(bullets_0=[long_b + "完善工作流验证" * 15 for _ in range(4)])
+            inp_1850, facts, guard, _, _ = _write_base_files(root, resume_data=res_1850)
+            rep_1850 = ar.run_audit(input_path=inp_1850, facts_path=facts, guardrails_path=guard, strict_drilldown_only=True)
+            self.assertGreater(rep_1850["metrics"]["total_chars"], 1650)
+            self.assertLessEqual(rep_1850["metrics"]["total_chars"], 2100)
+            self.assertNotIn("OVER_CHAR_BUDGET", {w["code"] for w in rep_1850["warnings"]})
+
+            inp_2150 = root / "over2100.json"
+            inp_2150.write_text(json.dumps(res_2150, ensure_ascii=False), encoding="utf-8")
+            rep_2150 = ar.run_audit(input_path=inp_2150, facts_path=facts, guardrails_path=guard, strict_drilldown_only=True)
+            self.assertGreater(rep_2150["metrics"]["total_chars"], 2100)
+            self.assertIn("OVER_CHAR_BUDGET", {w["code"] for w in rep_2150["warnings"]})
 
 
 if __name__ == "__main__":

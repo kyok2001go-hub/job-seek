@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import threading
+import uuid
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .annotations import batch_update_annotations, load_annotations, save_refresh_targets, update_annotation
 from .constants import (
+    DEFAULT_BASE_RESUMES_DIR,
     DEFAULT_HOST,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_PORT,
@@ -28,7 +30,14 @@ from .constants import (
     resolve_safe_static_path,
 )
 from .dataset import load_dataset, scan_result_directory
-from .outputs import open_output_folder, read_output_artifacts, scan_output_directory
+from .outputs import (
+    open_master_folder,
+    open_output_folder,
+    read_master_greetings,
+    read_output_artifacts,
+    save_master_custom_greeting,
+    scan_output_directory,
+)
 
 _html_provider = None
 
@@ -74,12 +83,14 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
         *args,
         result_dir=DEFAULT_RESULT_DIR,
         output_dir=DEFAULT_OUTPUT_DIR,
+        base_resumes_dir=DEFAULT_BASE_RESUMES_DIR,
         html_provider=None,
         web_dir=WEB_DIR,
         **kwargs,
     ):
         self.result_dir = result_dir
         self.output_dir = output_dir
+        self.base_resumes_dir = base_resumes_dir
         self.html_provider = html_provider
         self.web_dir = web_dir
         super().__init__(*args, **kwargs)
@@ -136,11 +147,21 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/files":
             catalog = scan_result_directory(self.result_dir)
             catalog["output_folders"] = scan_output_directory(self.output_dir)
+            catalog["server_boot_id"] = getattr(self.server, "boot_id", "")
             self._send_json(HTTPStatus.OK, catalog)
             return
 
         if parsed.path == "/api/output-folders":
             self._send_json(HTTPStatus.OK, scan_output_directory(self.output_dir))
+            return
+
+        if parsed.path == "/api/master-greetings":
+            try:
+                payload = read_master_greetings(self.base_resumes_dir)
+            except OSError as e:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"读取母版话术失败: {e}"})
+                return
+            self._send_json(HTTPStatus.OK, payload)
             return
 
         if parsed.path == "/api/output-artifacts":
@@ -196,13 +217,19 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/annotations", "/api/refresh-targets", "/api/open-output-folder"):
+        if parsed.path not in (
+            "/api/annotations",
+            "/api/refresh-targets",
+            "/api/open-output-folder",
+            "/api/open-master-folder",
+            "/api/master-custom-greeting",
+        ):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {parsed.path}"})
             return
 
         if parsed.path == "/api/refresh-targets":
             max_bytes = MAX_REFRESH_BODY_BYTES
-        elif parsed.path == "/api/open-output-folder":
+        elif parsed.path in ("/api/open-output-folder", "/api/open-master-folder"):
             max_bytes = MAX_OPEN_FOLDER_BODY_BYTES
         else:
             max_bytes = MAX_ANNOTATION_BODY_BYTES
@@ -228,6 +255,10 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
                 result = save_refresh_targets(self.result_dir, payload)
             elif parsed.path == "/api/open-output-folder":
                 result = open_output_folder(self.output_dir, payload)
+            elif parsed.path == "/api/open-master-folder":
+                result = open_master_folder(self.base_resumes_dir, payload)
+            elif parsed.path == "/api/master-custom-greeting":
+                result = save_master_custom_greeting(self.base_resumes_dir, payload)
             elif isinstance(payload, dict) and "keys" in payload:
                 result = batch_update_annotations(self.result_dir, payload)
             else:
@@ -251,6 +282,7 @@ def create_server(
     port=DEFAULT_PORT,
     result_dir=DEFAULT_RESULT_DIR,
     output_dir=DEFAULT_OUTPUT_DIR,
+    base_resumes_dir=DEFAULT_BASE_RESUMES_DIR,
     html_provider=None,
     web_dir=WEB_DIR,
 ):
@@ -259,10 +291,13 @@ def create_server(
         ViewerRequestHandler,
         result_dir=result_dir,
         output_dir=output_dir,
+        base_resumes_dir=base_resumes_dir,
         html_provider=html_provider,
         web_dir=web_dir,
     )
-    return ThreadingHTTPServer((host, port), handler)
+    server = ThreadingHTTPServer((host, port), handler)
+    server.boot_id = uuid.uuid4().hex[:12]
+    return server
 
 
 def build_arg_parser():
