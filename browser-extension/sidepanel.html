@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BOSS 岗位匹配助手</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="sp-shell">
+    <header class="sp-header">
+      <div class="sp-brand">
+        <span class="sp-dot" id="healthDot" aria-hidden="true"></span>
+        <span class="sp-title">BOSS 匹配助手</span>
+        <span class="sp-status-text" id="healthText">检测本地引擎...</span>
+      </div>
+      <div class="sp-header-actions">
+        <button type="button" class="sp-btn sp-btn-sm" id="rescanBtn" title="重新读取当前 BOSS 页面 JD">重扫</button>
+      </div>
+    </header>
+
+    <!-- 离线启动提示 -->
+    <section class="sp-card sp-offline-card" id="offlineCard" style="display:none;">
+      <div class="sp-offline-title">未连接到本地评分引擎（127.0.0.1:8765）</div>
+      <div class="sp-offline-desc">请先在本机终端启动 job_viewer.py（无需打开网页，可加 --no-open 后台常驻）：</div>
+      <pre class="sp-cmd-box" id="startCmdText">D:\Antigravity_Project\Boss_Project\boss-zhipin-scraper\.venv\Scripts\python.exe D:\Antigravity_Project\Boss_Project\boss-zhipin-scraper\scripts\job_viewer.py --no-open</pre>
+      <div class="sp-btn-row">
+        <button type="button" class="sp-btn sp-btn-sm sp-btn-primary" id="copyCmdBtn">复制启动命令</button>
+        <button type="button" class="sp-btn sp-btn-sm" id="retryHealthBtn">重新检测</button>
+      </div>
+    </section>
+
+    <!-- 提示 / 加载状态 -->
+    <section class="sp-card sp-empty-card" id="emptyCard">
+      <div class="sp-empty-title" id="emptyTitle">等待识别 BOSS 岗位 JD</div>
+      <div class="sp-empty-desc" id="emptyDesc">在 BOSS 直聘网页点击任意职位卡片，侧边栏将自动计算 M1–M3 匹配度；也可在任意网页选中 JD 右键「评估选中 JD」。</div>
+    </section>
+
+    <!-- 诊断结果主区 -->
+    <main id="resultMain" style="display:none;">
+      <section class="sp-card sp-job-card">
+        <div class="sp-job-head">
+          <div class="sp-job-title" id="jobTitle"></div>
+          <span class="sp-job-salary" id="jobSalary"></span>
+        </div>
+        <div class="sp-job-meta" id="jobMeta"></div>
+        <div class="sp-signal-popover" id="signalPopover" role="dialog" aria-label="岗位有效性诊断明细" style="display:none;"></div>
+        <div class="sp-company-biz-row" id="companyBizRow" style="display:none;"></div>
+        <div class="sp-work-addr-row" id="workAddressRow" style="display:none;"></div>
+        <div class="sp-domain-tags" id="domainTags"></div>
+      </section>
+
+      <section class="sp-card sp-match-card">
+        <div class="sp-match-top">
+          <div class="sp-match-rec" id="matchRecTpl"></div>
+          <span class="sp-tier-badge" id="matchTierBadge"></span>
+        </div>
+        <div class="sp-reason-line" id="matchReason"></div>
+
+        <div class="sp-tpl-grid" id="tplGrid"></div>
+        <div class="sp-dim-line" id="dimLine"></div>
+
+        <div class="sp-hardfail-box" id="hardFailBox" style="display:none;"></div>
+
+        <div class="sp-meta-lines" id="matchMetaLines"></div>
+
+        <!-- V3.0.1 / V3.0.2 本地收录与沟通记账操作条 -->
+        <div class="sp-save-bar" id="saveBar">
+          <div class="sp-save-row">
+            <button type="button" class="sp-btn sp-btn-sm sp-btn-primary sp-save-btn" id="saveJobBtn">💾 保存到本地池</button>
+            <label class="sp-star-check" title="保存时自动在本地库标星该岗位">
+              <input type="checkbox" id="autoStarCheck" checked />
+              <span>同时标星</span>
+            </label>
+            <span class="sp-saved-badge" id="savedStatusBadge" style="display:none;"></span>
+          </div>
+          <div class="sp-chat-row" id="chatSyncRow">
+            <span class="sp-chat-badge" id="bossChatBadge" style="display:none;">💬 BOSS 已沟通</span>
+            <button type="button" class="sp-btn sp-btn-sm sp-greeted-btn" id="markGreetedBtn">📩 标为已打招呼待回复</button>
+          </div>
+          <div class="sp-cmd-row" id="savedCmdRow" style="display:none;">
+            <span class="sp-job-id-tag" id="savedJobIdTag"></span>
+            <button type="button" class="sp-btn sp-btn-xs" id="copyPatchCmdBtn">复制微调指令</button>
+            <button type="button" class="sp-btn sp-btn-xs" id="copyFullCmdBtn">复制全定制指令</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="sp-card sp-greeting-card">
+        <div class="sp-greeting-head">
+          <span class="sp-section-title">母版打招呼话术</span>
+          <button type="button" class="sp-btn sp-btn-xs" id="openMasterDirBtn">打开母版目录</button>
+        </div>
+        <div class="sp-greeting-tabs" id="greetingTabs" role="tablist"></div>
+        <div class="sp-stale-warn" id="greetingStaleWarn" style="display:none;"></div>
+        <div class="sp-greeting-list" id="greetingList"></div>
+      </section>
+    </main>
+
+    <!-- 手动兜底速评 -->
+    <details class="sp-card sp-manual-box" id="manualBox">
+      <summary class="sp-manual-summary">手动粘贴 JD 速评（非 BOSS 页面 / 兜底）</summary>
+      <div class="sp-manual-body">
+        <input type="text" id="manualTitle" class="sp-input" placeholder="岗位名称（建议填写，影响原型权重）" maxlength="120" />
+        <input type="text" id="manualCompany" class="sp-input" placeholder="公司名称（可选）" maxlength="120" />
+        <textarea id="manualJd" class="sp-textarea" rows="5" placeholder="粘贴 JD 正文（Ctrl+Enter 立即评分）..."></textarea>
+        <div class="sp-btn-row">
+          <button type="button" class="sp-btn sp-btn-sm" id="manualClearBtn">清空</button>
+          <button type="button" class="sp-btn sp-btn-sm sp-btn-primary" id="manualSubmitBtn">立即评分</button>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <div class="sp-toast" id="toast"></div>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

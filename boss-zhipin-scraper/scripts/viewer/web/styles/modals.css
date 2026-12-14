@@ -1190,7 +1190,288 @@ details.raw-fields-panel summary {
   color: var(--accent-amber);
 }
 
+/* V3.0 即时 JD 速评弹窗 */
+.adhoc-score-dialog {
+  max-width: 860px;
+  width: min(860px, 100%);
+  max-height: 90vh;
+}
+
+.adhoc-score-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 22px 20px;
+}
+
+.adhoc-input-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.adhoc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.adhoc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.adhoc-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.adhoc-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.adhoc-char-count {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.adhoc-input,
+.adhoc-jd-textarea {
+  width: 100%;
+  border: 1px solid #cbd5e1;
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--ink-primary);
+  background: #ffffff;
+}
+
+.adhoc-jd-textarea {
+  min-height: 132px;
+  max-height: 280px;
+  resize: vertical;
+  line-height: 1.6;
+}
+
+.adhoc-input:focus,
+.adhoc-jd-textarea:focus {
+  outline: none;
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.adhoc-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.adhoc-action-btns {
+  margin-left: auto;
+}
+
+.adhoc-history-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.adhoc-history-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.adhoc-history-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hair);
+  background: #f8fafc;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.adhoc-history-pill:hover {
+  border-color: var(--accent-blue);
+  color: var(--ink-primary);
+}
+
+.adhoc-history-pill.is-active {
+  background: #eff6ff;
+  border-color: #60a5fa;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.adhoc-result-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hair);
+}
+
+.adhoc-result-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.adhoc-result-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.adhoc-result-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.adhoc-signal-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.adhoc-signal-pill.tier-A {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.adhoc-signal-pill.tier-B {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.adhoc-signal-pill.tier-C {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.adhoc-signal-pill.tier-D {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.adhoc-result-domains {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.adhoc-result-meta {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.adhoc-title-warn {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 12px;
+}
+
+/* V3.0.2 详情弹窗「公司介绍」Tab */
+.company-info-card,
+.company-intro-card {
+  background: #f8fafc;
+  border: 1px solid var(--border-hair);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.company-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.company-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.company-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.company-info-cell {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.company-info-key {
+  color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.company-info-val {
+  color: var(--ink-primary);
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.company-address-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #cbd5e1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.company-address-text {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.company-intro-body {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 @media (max-width: 768px) {
+  .adhoc-form-grid {
+    grid-template-columns: 1fr;
+  }
   .app-shell {
     padding: 12px;
   }

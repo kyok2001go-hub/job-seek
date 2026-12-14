@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import threading
 from collections import Counter
 from datetime import datetime
 
@@ -18,6 +19,7 @@ SIGNAL_TIER_LABELS = {
     "D": "高风险 / 低价值 · 慎投",
 }
 SIGNAL_FLAG_LABELS = {
+    "JOB_CLOSED": "岗位已关闭/停招",
     "ZOMBIE_ACTIVE": "疑似僵尸岗",
     "AGENCY_OUTSOURCE": "猎头/外包代招",
     "CROSS_COMPANY_DUP": "跨公司重复JD",
@@ -25,13 +27,17 @@ SIGNAL_FLAG_LABELS = {
     "LOW_ACTIVE": "活跃度偏低",
 }
 SIGNAL_FLAG_CAPS = {
+    "JOB_CLOSED": 20,
     "ZOMBIE_ACTIVE": 45,
     "AGENCY_OUTSOURCE": 55,
     "CROSS_COMPANY_DUP": 55,
     "LONG_HANGING": 60,
     "LOW_ACTIVE": 65,
 }
-HARD_CAP_FLAGS = frozenset({"ZOMBIE_ACTIVE", "AGENCY_OUTSOURCE", "CROSS_COMPANY_DUP"})
+HARD_CAP_FLAGS = frozenset({"JOB_CLOSED", "ZOMBIE_ACTIVE", "AGENCY_OUTSOURCE", "CROSS_COMPANY_DUP"})
+TRUSTED_PLAIN_SALARY_SOURCES = frozenset({"api", "api_passive", "dom_plain"})
+_HISTORY_INDEX_LOCK = threading.Lock()
+_HISTORY_INDEX_CACHE = {}
 
 LARGE_COMPANY_SCALES = frozenset({"1000-9999人", "10000人以上"})
 MATURE_COMPANY_STAGES = frozenset({"已上市", "D轮及以上", "C轮"})
@@ -473,16 +479,57 @@ def _evaluate_jd_dimension(job, detail, has_jd, jd_text):
     return total, jd_len, positives, risks
 
 
+def _parse_established_years(established_date, now_dt=None):
+    """Parse established date string like '2018-05-12' into age in years (float or None)."""
+    raw = str(established_date or "").strip()
+    if not raw:
+        return None
+    m = re.search(r"(\d{4})\s*[-/.年]\s*(\d{1,2})(?:\s*[-/.月]\s*(\d{1,2}))?", raw)
+    if not m:
+        return None
+    try:
+        year = int(m.group(1))
+        month = max(1, min(12, int(m.group(2))))
+        day = max(1, min(28, int(m.group(3) or 1)))
+        dt = datetime(year, month, day)
+    except ValueError:
+        return None
+    ref = now_dt or datetime.now()
+    delta_days = (ref - dt).days
+    if delta_days < 0:
+        return 0.0
+    return round(delta_days / 365.25, 2)
+
+
+def _parse_capital_wan(registered_capital):
+    """Parse registered capital string like '1000万人民币' into amount in 万元 (float or None)."""
+    raw = str(registered_capital or "").replace(",", "").replace("，", "").strip()
+    if not raw:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)", raw)
+    if not m:
+        return None
+    val = float(m.group(1))
+    if "亿" in raw:
+        val *= 10000.0
+    elif "万" not in raw and val >= 10000:
+        val /= 10000.0
+    if "美元" in raw or "USD" in raw.upper():
+        val *= 7.0
+    return round(val, 2)
+
+
 def _evaluate_salary_dimension(salary_text, salary_source, company_scale, company_stage):
     positives = []
     risks = []
     min_k, max_k, months = parse_salary_details(salary_text)
     ratio = round(max_k / min_k, 2) if (min_k and max_k and min_k > 0) else None
 
-    is_api = str(salary_source or "").strip() == "api"
-    src_score = 5 if is_api else 0
-    if not is_api:
-        risks.append("薪资非 API 明文来源，需核实")
+    src_norm = str(salary_source or "").strip().lower()
+    is_trusted_plain = bool(str(salary_text or "").strip()) and src_norm in TRUSTED_PLAIN_SALARY_SOURCES
+    src_score = 5 if is_trusted_plain else 0
+    if not is_trusted_plain:
+        risks.append("薪资非明文可信来源，需核实")
 
     is_large = str(company_scale or "").strip() in LARGE_COMPANY_SCALES
     is_listed = str(company_stage or "").strip() == "已上市"
@@ -516,8 +563,8 @@ def _evaluate_salary_dimension(salary_text, salary_source, company_scale, compan
     else:
         months_score = 2
 
-    if is_api and span_score >= 5 and months is None:
-        positives.append("API 明文薪资，预算透明度良好")
+    if is_trusted_plain and span_score >= 5 and months is None:
+        positives.append("明文薪资，预算透明度良好")
 
     total = min(15, src_score + span_score + months_score)
     return total, ratio, months, positives, risks
@@ -563,6 +610,12 @@ def evaluate_dataset_signals(jobs, details=None, history_stats=None):
         positives = []
         risks = []
         flags = []
+
+        # 停招/已关闭硬红旗检测
+        job_status_val = str(job.get("job_status") or detail.get("job_status") or "").strip().lower()
+        if job_status_val == "closed":
+            flags.append("JOB_CLOSED")
+            risks.append("该职位已关闭或停止招聘")
 
         # 维度一：招聘活跃与时效（35 分）
         effective_active = str(detail.get("boss_active_status") or job.get("boss_active_status") or "").strip()
@@ -641,12 +694,34 @@ def evaluate_dataset_signals(jobs, details=None, history_stats=None):
         else:
             endorsement_score = 0
 
+        # V3.1 工商资历与实体透明度平滑融合（不突破维度二 25 分上限）
+        established_raw = str(detail.get("established_date") or job.get("established_date") or "").strip()
+        capital_raw = str(detail.get("registered_capital") or job.get("registered_capital") or "").strip()
+        work_addr_raw = str(detail.get("work_address") or job.get("work_address") or "").strip()
+        company_intro_raw = str(detail.get("company_intro") or job.get("company_intro") or "").strip()
+
+        est_years = _parse_established_years(established_raw)
+        cap_wan = _parse_capital_wan(capital_raw)
+        young_company_penalty = 0
+        if est_years is not None and est_years < 1.0 and not is_mature_backing:
+            young_company_penalty = 3
+            risks.append(f"公司成立不足 1 年（{established_raw}）且规模较小，建议核实业务稳定性")
+        elif ((est_years is not None and est_years >= 3.0) or (cap_wan is not None and cap_wan >= 500.0)) and endorsement_score < 4:
+            endorsement_score = min(4, endorsement_score + 2)
+            biz_note = f"成立 {int(est_years)} 年+" if (est_years is not None and est_years >= 3.0) else f"注册资金 {capital_raw}"
+            positives.append(f"实体工商资历较稳健（{biz_note}）")
+
         loc_parts = [p.strip() for p in str(job.get("location") or "").split("·")]
         has_district = len(loc_parts) >= 2 and bool(loc_parts[1])
         has_biz = len(loc_parts) >= 3 and bool(loc_parts[2])
         loc_score = (2 if has_district else 0) + (1 if has_biz else 0)
-        if not has_district:
+        if work_addr_raw and loc_score < 3:
+            loc_score = 3
+        if not has_district and not work_addr_raw:
             risks.append("工作地点未标注具体区县")
+
+        if len(company_intro_raw) >= 80:
+            positives.append("公司业务介绍完整")
 
         industry_score = 1 if (industry and industry != "其他行业") else 0
 
@@ -678,7 +753,8 @@ def evaluate_dataset_signals(jobs, details=None, history_stats=None):
                 + loc_score
                 + industry_score
                 - reserve_penalty
-                - anon_penalty,
+                - anon_penalty
+                - young_company_penalty,
             ),
         )
 
@@ -755,4 +831,258 @@ def evaluate_dataset_signals(jobs, details=None, history_stats=None):
         }
 
     return signals
+
+
+def _get_local_history_index(result_dir):
+    """Build and cache a lightweight history lifespan + cross-company shingle index for result_dir."""
+    if not result_dir or not os.path.isdir(result_dir):
+        return {"history_by_id": {}, "shingle_entries": []}
+
+    expanded = os.path.abspath(os.path.expanduser(result_dir))
+    try:
+        names = sorted(os.listdir(expanded))
+    except OSError:
+        return {"history_by_id": {}, "shingle_entries": []}
+
+    sig_parts = []
+    job_files = []
+    detail_files = []
+    for name in names:
+        if name in SIDECAR_FILENAMES or not _is_safe_json_filename(name):
+            continue
+        if not (name.startswith("boss_jobs_") or name.startswith("boss_details_")):
+            continue
+        full = os.path.join(expanded, name)
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        if not os.path.isfile(full):
+            continue
+        sig_parts.append((name, st.st_size, st.st_mtime_ns))
+        if name.startswith("boss_jobs_"):
+            job_files.append((name, full))
+        else:
+            detail_files.append((name, full))
+
+    cache_key = (expanded, tuple(sig_parts))
+    with _HISTORY_INDEX_LOCK:
+        cached = _HISTORY_INDEX_CACHE.get(expanded)
+        if cached and cached[0] == cache_key:
+            return cached[1]
+
+    seen_per_job = {}
+    company_by_id = {}
+    title_by_id = {}
+    brand_by_id = {}
+    for name, full in job_files:
+        try:
+            payload = _read_json_safe(full)
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+            continue
+        snap_dt = _parse_snapshot_dt(name, payload.get("scraped_at", ""))
+        for item in payload["jobs"]:
+            if not isinstance(item, dict):
+                continue
+            jid = str(item.get("job_id") or "").strip()
+            if not jid:
+                continue
+            bucket = seen_per_job.setdefault(jid, {"dts": [], "salaries": set()})
+            if snap_dt is not None:
+                bucket["dts"].append(snap_dt)
+            sal = str(item.get("salary") or "").strip()
+            if sal:
+                bucket["salaries"].add(sal)
+            if item.get("boss_name") and jid not in company_by_id:
+                company_by_id[jid] = str(item.get("boss_name") or "").strip()
+            if item.get("title") and jid not in title_by_id:
+                title_by_id[jid] = str(item.get("title") or "").strip()
+            if item.get("encrypt_brand_id") and jid not in brand_by_id:
+                brand_by_id[jid] = str(item.get("encrypt_brand_id") or "").strip()
+
+    now_dt = datetime.now()
+    history_by_id = {}
+    for jid, info in seen_per_job.items():
+        dts = sorted(info["dts"])
+        runs = max(len(dts), 1)
+        span_days = max(0, (now_dt.date() - dts[0].date()).days) if dts else 0
+        first_seen_at = dts[0].strftime("%Y-%m-%d") if dts else ""
+        history_by_id[jid] = {
+            "history_runs": runs,
+            "history_span_days": span_days,
+            "first_seen_at": first_seen_at,
+            "salary_changed_in_history": len(info["salaries"]) > 1,
+        }
+
+    shingle_entries = []
+    seen_det_ids = set()
+    for _name, full in detail_files:
+        try:
+            det_list = _read_json_safe(full)
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(det_list, list):
+            continue
+        for det in det_list:
+            if not isinstance(det, dict):
+                continue
+            jid = str(det.get("job_id") or "").strip()
+            if jid and jid in seen_det_ids:
+                continue
+            jd_text = str(det.get("jd") or "").strip()
+            if len(jd_text) < 120:
+                continue
+            shingles = _shingles_for_jd(jd_text)
+            if len(shingles) < 20:
+                continue
+            if jid:
+                seen_det_ids.add(jid)
+            company = str(det.get("company") or company_by_id.get(jid, "")).strip()
+            shingle_entries.append({
+                "job_id": jid,
+                "company": company,
+                "norm_company": _normalize_company_name(company),
+                "brand_id": brand_by_id.get(jid, ""),
+                "title": str(det.get("title") or title_by_id.get(jid, "")).strip(),
+                "shingles": shingles,
+            })
+
+    built = {"history_by_id": history_by_id, "shingle_entries": shingle_entries}
+    with _HISTORY_INDEX_LOCK:
+        _HISTORY_INDEX_CACHE[expanded] = (cache_key, built)
+    return built
+
+
+def _find_adhoc_cross_company_duplicates(jd_text, company, job_id, shingle_entries, threshold=0.70):
+    shingles = _shingles_for_jd(jd_text)
+    if len(shingles) < 20 or not shingle_entries:
+        return []
+    la = len(shingles)
+    norm_co = _normalize_company_name(company)
+    matches = []
+    for entry in shingle_entries:
+        if job_id and entry["job_id"] == job_id:
+            continue
+        if norm_co and entry["norm_company"] and norm_co == entry["norm_company"]:
+            continue
+        sb = entry["shingles"]
+        lb = len(sb)
+        if min(la, lb) / max(la, lb) < threshold:
+            continue
+        inter = len(shingles & sb)
+        if not inter:
+            continue
+        jaccard = inter / (la + lb - inter)
+        if jaccard >= threshold:
+            matches.append({
+                "company": entry["company"] or "(未知公司)",
+                "title": entry["title"],
+                "job_id": entry["job_id"],
+                "similarity": round(jaccard, 2),
+            })
+    matches.sort(key=lambda x: x["similarity"], reverse=True)
+    return matches[:5]
+
+
+def evaluate_adhoc_signal(payload, *, result_dir=None, derived_job_id=""):
+    """Evaluate single ad-hoc job validity using enhanced rules + local history cross-checks."""
+    if not isinstance(payload, dict):
+        return None
+
+    jid = str(derived_job_id or payload.get("job_id") or "").strip() or "__adhoc__"
+    company = str(payload.get("company") or payload.get("boss_name") or "").strip()
+    salary = str(payload.get("salary") or "").strip()
+    salary_source = str(payload.get("salary_source") or "").strip()
+    if not salary_source and salary:
+        salary_source = "dom_plain"
+
+    skills_raw = payload.get("skills")
+    if isinstance(skills_raw, list):
+        skills_list = [str(s or "").strip() for s in skills_raw if str(s or "").strip()]
+        skills_str = " | ".join(skills_list)
+    else:
+        skills_str = str(skills_raw or "").strip()
+        skills_list = [s.strip() for s in re.split(r"[,，、/|；;\n]+", skills_str) if s.strip()]
+
+    jd_text = str(payload.get("jd") or "").strip()
+    job = {
+        "job_id": jid,
+        "title": str(payload.get("title") or "").strip(),
+        "boss_name": company,
+        "boss_title": str(payload.get("boss_title") or "").strip(),
+        "boss_active_status": str(payload.get("boss_active_status") or "").strip(),
+        "salary": salary,
+        "salary_source": salary_source,
+        "location": str(payload.get("location") or "").strip(),
+        "company_scale": str(payload.get("company_scale") or "").strip(),
+        "company_stage": str(payload.get("company_stage") or "").strip(),
+        "company_industry": str(payload.get("company_industry") or payload.get("industry") or "").strip(),
+        "skills": skills_str,
+        "welfare": str(payload.get("welfare") or "").strip(),
+        "job_link": str(payload.get("job_url") or payload.get("job_link") or "").strip(),
+        "job_status": str(payload.get("job_status") or "open").strip(),
+        "goldHunter": payload.get("goldHunter"),
+        "proxyJob": payload.get("proxyJob"),
+        "atsDirectPost": payload.get("atsDirectPost"),
+        "anonymous": payload.get("anonymous"),
+        "is_new": payload.get("is_new"),
+    }
+    detail = {
+        "job_id": jid,
+        "company": company,
+        "salary": salary,
+        "salary_source": salary_source,
+        "location": job["location"],
+        "boss_active_status": job["boss_active_status"],
+        "skill_tags": skills_list,
+        "jd": jd_text,
+        "job_status": job["job_status"],
+        "established_date": str(payload.get("established_date") or "").strip(),
+        "registered_capital": str(payload.get("registered_capital") or "").strip(),
+        "work_address": str(payload.get("work_address") or "").strip(),
+        "company_intro": str(payload.get("company_intro") or "").strip(),
+    }
+
+    hist_index = _get_local_history_index(result_dir) if result_dir else {"history_by_id": {}, "shingle_entries": []}
+    history_stats = {}
+    if jid in hist_index["history_by_id"]:
+        rec = dict(hist_index["history_by_id"][jid])
+        # Count current real-time view as an observation if span >= 14 days
+        rec["history_runs"] = max(int(rec.get("history_runs") or 1), 2 if rec.get("history_span_days", 0) >= 14 else 1)
+        history_stats[jid] = rec
+
+    sig_map = evaluate_dataset_signals([job], [detail], history_stats=history_stats)
+    sig = sig_map.get(jid)
+    if not sig:
+        return None
+
+    # Cross-check JD against historical local details from different companies
+    dup_list = _find_adhoc_cross_company_duplicates(jd_text, company, jid, hist_index["shingle_entries"])
+    if dup_list and "CROSS_COMPANY_DUP" not in sig["flags"]:
+        sig["flags"].append("CROSS_COMPANY_DUP")
+        top_dup = dup_list[0]
+        sig["risks"].append(
+            f"与本地历史库「{top_dup['company']}」JD 高度雷同（相似度 {int(round(top_dup['similarity'] * 100))}%）"
+        )
+        sig["meta"]["duplicate_with"] = dup_list
+        cap = SIGNAL_FLAG_CAPS["CROSS_COMPANY_DUP"]
+        if sig["score"] > cap:
+            sig["score"] = cap
+        if "CROSS_COMPANY_DUP" not in sig["capped_by"]:
+            sig["capped_by"].append("CROSS_COMPANY_DUP")
+        # Recompute tier after cap
+        has_hard_flag = any(f in HARD_CAP_FLAGS for f in sig["flags"])
+        if sig["score"] >= 78 and not has_hard_flag:
+            sig["tier"] = "A"
+        elif sig["score"] >= 60:
+            sig["tier"] = "B"
+        elif sig["score"] >= 40:
+            sig["tier"] = "C"
+        else:
+            sig["tier"] = "D"
+        sig["tier_label"] = SIGNAL_TIER_LABELS[sig["tier"]]
+
+    return sig
 

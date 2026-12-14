@@ -1,6 +1,6 @@
 """Modular local job viewer subpackage."""
 
-from . import annotations, constants, dataset, domains, matcher, outputs, server, signals
+from . import annotations, constants, dataset, domains, matcher, outputs, saved_jobs, server, signals
 
 __all__ = [
     "annotations",
@@ -9,6 +9,7 @@ __all__ = [
     "domains",
     "matcher",
     "outputs",
+    "saved_jobs",
     "server",
     "signals",
 ]

@@ -1,7 +1,7 @@
-import { fetchMasterGreetings, saveAnnotationPatch, saveMasterCustomGreeting } from "./api.js";
+import { fetchMasterGreetings, saveAnnotationPatch, saveMasterCustomGreeting, scoreAdhocJd } from "./api.js";
 import { MATCH_TEMPLATE_LABELS } from "./constants.js";
 import { parseGreetingSections } from "./modal-artifacts.js";
-import { copyTextWithFallback, el, getAnnotation, hooks, showToast, state } from "./state.js";
+import { copyTextWithFallback, createDomainTagElement, el, getAnnotation, hooks, showToast, state } from "./state.js";
 
 function syncBodyModalOpenState() {
   if (
@@ -10,6 +10,7 @@ function syncBodyModalOpenState() {
     && !el.batchStatusModal.classList.contains("open")
     && !el.batchPriorityModal.classList.contains("open")
     && !el.masterGreetingModal.classList.contains("open")
+    && !el.adhocScoreModal.classList.contains("open")
   ) {
     document.body.classList.remove("modal-open");
   }
@@ -477,4 +478,213 @@ export function copyActiveMasterGreetingAll() {
     String(activeRec.content).trim(),
     `已复制 ${activeRec.id} 全部通用话术`
   );
+}
+
+function buildAdhocRowFromResult(result) {
+  const input = (result && result.input_summary) || {};
+  const domain = (result && result.domain) || {};
+  const domainItems = Array.isArray(domain.tags) ? domain.tags : [];
+  return {
+    job: {
+      title: input.title || "临时粘贴岗位",
+      boss_name: input.company || "",
+      company_industry: input.industry || "",
+      salary: input.salary || "",
+      location: input.location || "",
+      skills: Array.isArray(input.skills) ? input.skills.join(" | ") : "",
+    },
+    detail: {
+      company: input.company || "",
+      jd: "",
+    },
+    match: (result && result.match) || null,
+    domainItems,
+  };
+}
+
+function renderAdhocHistoryBar() {
+  if (!el.adhocHistoryBar) return;
+  el.adhocHistoryBar.textContent = "";
+  if (!state.adhocHistory.length) {
+    el.adhocHistoryBar.style.display = "none";
+    return;
+  }
+  el.adhocHistoryBar.style.display = "flex";
+  const label = document.createElement("span");
+  label.className = "adhoc-history-label";
+  label.textContent = "最近速评：";
+  el.adhocHistoryBar.appendChild(label);
+
+  for (const item of state.adhocHistory) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isActive = state.adhocActiveResult === item.result;
+    btn.className = `adhoc-history-pill${isActive ? " is-active" : ""}`;
+    const m = (item.result && item.result.match) || {};
+    const titleShort = (item.label || "临时JD").slice(0, 14);
+    btn.textContent = `${titleShort} · ${m.best_template || "-"} ${m.score ?? 0}分`;
+    btn.title = `${item.label || "临时JD"}（点击切回该次评分结果）`;
+    btn.addEventListener("click", () => {
+      el.adhocTitleInput.value = item.input.title || "";
+      el.adhocCompanyInput.value = item.input.company || "";
+      el.adhocIndustryInput.value = item.input.industry || "";
+      el.adhocJdTextarea.value = item.input.jd || "";
+      el.adhocJdCharCount.textContent = `${el.adhocJdTextarea.value.length} 字`;
+      state.adhocActiveResult = item.result;
+      renderAdhocResultView();
+    });
+    el.adhocHistoryBar.appendChild(btn);
+  }
+}
+
+export function renderAdhocResultView() {
+  const result = state.adhocActiveResult;
+  if (!result || !result.match) {
+    el.adhocResultSection.style.display = "none";
+    el.adhocResultHeader.textContent = "";
+    el.adhocMatchCardMount.textContent = "";
+    renderAdhocHistoryBar();
+    return;
+  }
+
+  el.adhocResultSection.style.display = "block";
+  el.adhocResultHeader.textContent = "";
+
+  const input = result.input_summary || {};
+  const left = document.createElement("div");
+  left.className = "adhoc-result-title-wrap";
+  const headText = document.createElement("span");
+  headText.className = "adhoc-result-title";
+  const titleParts = [input.title || "未填岗位名", input.company || ""].filter(Boolean);
+  headText.textContent = titleParts.join(" · ");
+  left.appendChild(headText);
+
+  const sig = result.signal || null;
+  if (sig && sig.tier) {
+    const sigPill = document.createElement("span");
+    const hasFlags = Array.isArray(sig.flags) && sig.flags.length > 0;
+    sigPill.className = `adhoc-signal-pill tier-${sig.tier}`;
+    sigPill.textContent = `有效性 ${sig.tier} · ${sig.score ?? 0}${hasFlags ? " ⚠" : ""}`;
+    const sub = sig.subscores || {};
+    const riskTip = (sig.risks && sig.risks.length) ? ` | 风险：${sig.risks.slice(0, 2).join("；")}` : "";
+    sigPill.title = `活跃 ${sub.activity ?? 0}/35 · 主体 ${sub.authority ?? 0}/25 · JD ${sub.jd_quality ?? 0}/25 · 薪酬 ${sub.salary ?? 0}/15${riskTip}`;
+    left.appendChild(sigPill);
+  }
+
+  const domain = result.domain || {};
+  const domainTags = Array.isArray(domain.tags) ? domain.tags : [];
+  if (domainTags.length) {
+    const tagsWrap = document.createElement("span");
+    tagsWrap.className = "adhoc-result-domains";
+    for (const tagItem of domainTags) {
+      tagsWrap.appendChild(createDomainTagElement(tagItem));
+    }
+    left.appendChild(tagsWrap);
+  }
+  el.adhocResultHeader.appendChild(left);
+
+  const meta = document.createElement("span");
+  meta.className = "adhoc-result-meta";
+  meta.textContent = `JD ${input.jd_chars || 0} 字 · 耗时 ${result.elapsed_ms ?? 0} ms`;
+  el.adhocResultHeader.appendChild(meta);
+
+  if (!String(input.title || "").trim()) {
+    const warn = document.createElement("div");
+    warn.className = "adhoc-title-warn";
+    warn.textContent = "提示：未填「岗位名称」，原型分与领域分可能偏低 10–20 分；补填标题后可与本地离线评分对齐。";
+    el.adhocResultHeader.appendChild(warn);
+  }
+
+  const pseudoRow = buildAdhocRowFromResult(result);
+  hooks.renderModalMatchCardContent?.(el.adhocMatchCardMount, pseudoRow);
+  renderAdhocHistoryBar();
+}
+
+export function refreshAdhocMatchCard() {
+  if (el.adhocScoreModal && el.adhocScoreModal.classList.contains("open") && state.adhocActiveResult) {
+    renderAdhocResultView();
+  }
+}
+
+export function openAdhocScoreModal() {
+  if (!el.adhocScoreModal) return;
+  el.adhocJdCharCount.textContent = `${el.adhocJdTextarea.value.length} 字`;
+  el.adhocScoreModal.classList.add("open");
+  document.body.classList.add("modal-open");
+  renderAdhocResultView();
+  setTimeout(() => {
+    if (!el.adhocJdTextarea.value.trim()) {
+      el.adhocJdTextarea.focus();
+    }
+  }, 0);
+}
+
+export function closeAdhocScoreModal() {
+  if (!el.adhocScoreModal) return;
+  el.adhocScoreModal.classList.remove("open");
+  syncBodyModalOpenState();
+}
+
+export function clearAdhocScoreForm() {
+  el.adhocTitleInput.value = "";
+  el.adhocCompanyInput.value = "";
+  el.adhocIndustryInput.value = "";
+  el.adhocJdTextarea.value = "";
+  el.adhocJdCharCount.textContent = "0 字";
+  state.adhocActiveResult = null;
+  renderAdhocResultView();
+  el.adhocJdTextarea.focus();
+}
+
+export async function submitAdhocScore() {
+  if (state.adhocScoring) return;
+  const jd = el.adhocJdTextarea.value.trim();
+  if (!jd) {
+    showToast("请先粘贴岗位 JD 正文");
+    el.adhocJdTextarea.focus();
+    return;
+  }
+  if (state.importedMode && (!state.outputFolders || !state.outputFolders.exists)) {
+    showToast("纯本地导入模式无法调用离线评分接口，请通过 job_viewer.py 启动本地服务");
+    return;
+  }
+
+  const title = el.adhocTitleInput.value.trim();
+  const company = el.adhocCompanyInput.value.trim();
+  const industryOrSkills = el.adhocIndustryInput.value.trim();
+
+  state.adhocScoring = true;
+  el.adhocSubmitBtn.disabled = true;
+  el.adhocSubmitBtn.textContent = "评分中...";
+
+  try {
+    const data = await scoreAdhocJd({
+      title,
+      company,
+      industry: industryOrSkills,
+      skills: industryOrSkills,
+      jd,
+      include_greetings: true,
+      source: "viewer_modal",
+    });
+    state.adhocActiveResult = data;
+    const label = [title, company].filter(Boolean).join("·") || jd.replace(/\s+/g, " ").slice(0, 16);
+    state.adhocHistory = [
+      {
+        label,
+        input: { title, company, industry: industryOrSkills, jd },
+        result: data,
+      },
+      ...state.adhocHistory.filter(h => !(h.input.jd === jd && h.input.title === title && h.input.company === company)),
+    ].slice(0, 5);
+    renderAdhocResultView();
+    const m = data.match || {};
+    showToast(`评分完成：推荐 ${m.best_template || "NONE"}（${m.score ?? 0} 分 · ${m.route_label || ""}）`);
+  } catch (err) {
+    showToast(err.message || "即时 JD 评分失败");
+  } finally {
+    state.adhocScoring = false;
+    el.adhocSubmitBtn.disabled = false;
+    el.adhocSubmitBtn.textContent = "立即评分 (Ctrl+Enter)";
+  }
 }

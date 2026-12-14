@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "BOSS 岗位匹配助手（本地离线版）",
+  "version": "3.0.0",
+  "description": "连接本地 BOSS Job Studio (127.0.0.1:8765)，在浏览 BOSS 直聘时于原生侧边栏实时展示 M1-M3 匹配评分与母版招呼语（零 DOM 注入、零额外抓取请求）。",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "contextMenus",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.zhipin.com/*",
+    "http://127.0.0.1:8765/*",
+    "http://localhost:8765/*"
+  ],
+  "action": {
+    "default_title": "打开 BOSS 岗位匹配侧边栏"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.zhipin.com/*"
+      ],
+      "js": [
+        "page_passive_tap.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.zhipin.com/*"
+      ],
+      "js": [
+        "content_boss.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

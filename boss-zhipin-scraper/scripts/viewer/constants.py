@@ -58,6 +58,8 @@ NONE_DETAIL_SENTINEL = "__none__"
 ANNOTATIONS_FILENAME = "job_annotations.json"
 REFRESH_TARGETS_FILENAME = "refresh_targets.json"
 CUSTOM_GREETINGS_FILENAME = "custom_greetings.json"
+EXTENSION_SAVED_JOBS_FILENAME = "boss_jobs_extension_saved.json"
+EXTENSION_SAVED_DETAILS_FILENAME = "boss_details_extension_saved.json"
 SIDECAR_FILENAMES = frozenset({ANNOTATIONS_FILENAME, REFRESH_TARGETS_FILENAME})
 PROCESS_STATUS_VALUES = ("待评估", "已打招呼待回复", "待投递", "已投递", "不考虑", "岗位已关闭")
 DEFAULT_PROCESS_STATUS = "待评估"
@@ -70,12 +72,17 @@ MAX_ANNOTATION_BODY_BYTES = 262144
 MAX_REFRESH_TARGETS = 100
 MAX_REFRESH_BODY_BYTES = 524288
 MAX_OPEN_FOLDER_BODY_BYTES = 16384
+MAX_ADHOC_SCORE_BODY_BYTES = 131072
+MAX_SAVE_JOB_BODY_BYTES = 131072
 MAX_ARTIFACT_FILE_BYTES = 262144
+MAX_COMPANY_INTRO_LENGTH = 4000
+VIEWER_API_VERSION = "V3.1"
 OUTPUT_DOC_EXTS = (".pdf", ".docx")
 ARTIFACT_WHITELIST = ("boss_greeting.txt", "match_analysis.md", "patch_note.md")
 _ANNOTATIONS_LOCK = threading.Lock()
 _REFRESH_TARGETS_LOCK = threading.Lock()
 _CUSTOM_GREETINGS_LOCK = threading.Lock()
+_SAVED_JOBS_LOCK = threading.Lock()
 
 DIFF_TRACKED_FIELDS = (
     ("salary", "薪资"),

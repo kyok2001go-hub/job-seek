@@ -2416,5 +2416,556 @@ class JobMatchScoringTests(unittest.TestCase):
             self.assertIn(col, csv_js)
 
 
+class AdhocScoreApiAndUiTests(unittest.TestCase):
+    def test_health_and_score_adhoc_endpoints(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            out_dir = root / "04_outputs"
+            base_dir = root / "base_resumes"
+            res_dir.mkdir()
+            out_dir.mkdir()
+            base_dir.mkdir()
+
+            (base_dir / "M1_ai_eval_application.json").write_text(
+                json.dumps(
+                    {
+                        "work_experiences": [
+                            {
+                                "company": "示例科技",
+                                "bullets": ["负责 Agent Workflow、RAG 知识库与 Badcase 评测体系落地"],
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            (base_dir / "M1_greeting.txt").write_text("【风格 A】\n6年AI产品经理，负责Agent与评测体系落地。", encoding="utf-8")
+
+            server = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                output_dir=str(out_dir),
+                base_resumes_dir=str(base_dir),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            try:
+                # 1. GET /api/health
+                with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as resp:
+                    health = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(health["ok"])
+                self.assertEqual(health["service"], "boss-job-viewer")
+                self.assertEqual(health["version"], "V3.1")
+                self.assertTrue(health["boot_id"])
+
+                # 2. POST /api/score-adhoc full payload
+                body = json.dumps(
+                    {
+                        "title": "AI智能体产品经理",
+                        "company": "星辰教育",
+                        "industry": "在线教育",
+                        "skills": "Agent, RAG, 评测",
+                        "jd": "岗位职责：负责在线教育大模型 Agent Workflow、RAG 知识库与 Badcase 评测指标体系建设，推进 0-1 落地。",
+                        "source": "viewer_modal",
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                req = Request(
+                    f"http://127.0.0.1:{port}/api/score-adhoc",
+                    data=body,
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(req, timeout=5) as resp:
+                    scored = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(scored["ok"])
+                self.assertEqual(scored["source"], "viewer_modal")
+                self.assertIn("elapsed_ms", scored)
+                self.assertIn("domain", scored)
+                self.assertIn("match", scored)
+                self.assertIn(scored["match"]["best_template"], ("M1", "M2", "M3"))
+                self.assertIn("greetings", scored)
+                self.assertIn("M1", scored["greetings"]["by_id"])
+
+                # 3. Single-box JD-only paste + include_greetings=False
+                jd_only = json.dumps(
+                    {
+                        "jd": "高级AI产品经理 负责B端SaaS中台架构、权限审批流与多端迭代交付。",
+                        "include_greetings": False,
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                req2 = Request(
+                    f"http://127.0.0.1:{port}/api/score-adhoc",
+                    data=jd_only,
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(req2, timeout=5) as resp2:
+                    scored2 = json.loads(resp2.read().decode("utf-8"))
+                self.assertTrue(scored2["ok"])
+                self.assertNotIn("greetings", scored2)
+                self.assertGreater(scored2["input_summary"]["jd_chars"], 10)
+
+                # 4. Hard-fail JD should cap/skip
+                hf_body = json.dumps(
+                    {
+                        "title": "端侧AI硬件产品经理",
+                        "jd": "岗位职责：负责智能穿戴硬件量产、NPU 芯片架构、大模型预训练与 SFT/RLHF 参数微调。",
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                req_hf = Request(
+                    f"http://127.0.0.1:{port}/api/score-adhoc",
+                    data=hf_body,
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(req_hf, timeout=5) as resp_hf:
+                    scored_hf = json.loads(resp_hf.read().decode("utf-8"))
+                self.assertEqual(scored_hf["match"]["route_tier"], "SKIP")
+                self.assertGreaterEqual(len(scored_hf["match"]["hard_fails"]), 2)
+
+                # 5. Empty JD -> 400
+                empty_req = Request(
+                    f"http://127.0.0.1:{port}/api/score-adhoc",
+                    data=json.dumps({"jd": "   "}).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(empty_req, timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+
+                # 6. Oversized body -> 400 (send Content-Length header directly to avoid WinError 10053 RST race)
+                import http.client as _http_client
+                conn = _http_client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.putrequest("POST", "/api/score-adhoc")
+                    conn.putheader("Content-Type", "application/json; charset=utf-8")
+                    conn.putheader("Content-Length", "140000")
+                    conn.endheaders()
+                    resp_big = conn.getresponse()
+                    self.assertEqual(resp_big.status, 400)
+                finally:
+                    conn.close()
+
+                # 7. Gibberish zero-signal text -> 0 score & SKIP
+                gib_req = Request(
+                    f"http://127.0.0.1:{port}/api/score-adhoc",
+                    data=json.dumps({"jd": "sadfs", "include_greetings": False}).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(gib_req, timeout=5) as resp_gib:
+                    scored_gib = json.loads(resp_gib.read().decode("utf-8"))
+                self.assertEqual(scored_gib["match"]["score"], 0)
+                self.assertEqual(scored_gib["match"]["route_tier"], "SKIP")
+                self.assertEqual(scored_gib["match"]["best_template"], "NONE")
+
+                # 8. Non-PM role mismatch -> capped <= 45 & SKIP
+                role_req = Request(
+                    f"http://127.0.0.1:{port}/api/score-adhoc",
+                    data=json.dumps(
+                        {
+                            "title": "AI架构师",
+                            "jd": "负责企业级大模型 Agent、RAG 知识库与系统架构设计，0-1落地。",
+                            "include_greetings": False,
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(role_req, timeout=5) as resp_role:
+                    scored_role = json.loads(resp_role.read().decode("utf-8"))
+                self.assertEqual(scored_role["match"]["route_tier"], "SKIP")
+                self.assertLessEqual(scored_role["match"]["score"], 45)
+                self.assertTrue(any("非目标职能" in h for h in scored_role["match"]["hard_fails"]))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_adhoc_scorer_ui_markers_present(self):
+        web_dir = ROOT_PATH / "scripts" / "viewer" / "web"
+        index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+        for marker in (
+            'id="adhocScoreBtn"',
+            'id="adhocScoreModal"',
+            'id="adhocJdTextarea"',
+            'id="adhocSubmitBtn"',
+            'id="adhocMatchCardMount"',
+        ):
+            self.assertIn(marker, index_html)
+        api_js = (web_dir / "js" / "api.js").read_text(encoding="utf-8")
+        self.assertIn('"/api/score-adhoc"', api_js)
+        actions_js = (web_dir / "js" / "modals-action.js").read_text(encoding="utf-8")
+        for marker in ("openAdhocScoreModal", "submitAdhocScore", "renderAdhocResultView"):
+            self.assertIn(marker, actions_js)
+
+
+class ExtensionSaveJobTests(unittest.TestCase):
+    def test_save_extension_job_upsert_non_empty_merge_and_viewer_pairing(self):
+        import hashlib
+
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            out_dir = root / "04_outputs"
+            base_dir = root / "base_resumes"
+            res_dir.mkdir()
+            out_dir.mkdir()
+            base_dir.mkdir()
+
+            enc_id = "3e96736e086034dc0nJ80ty6GFNZ"
+            canonical_link = f"https://www.zhipin.com/job_detail/{enc_id}.html"
+            expected_job_id = hashlib.md5(canonical_link.encode("utf-8")).hexdigest()[:16]
+
+            server = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                output_dir=str(out_dir),
+                base_resumes_dir=str(base_dir),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            try:
+                # 1. Before save: score-adhoc reports not saved yet
+                score_req = Request(
+                    f"http://127.0.0.1:{port}/api/score-adhoc",
+                    data=json.dumps(
+                        {
+                            "encrypt_job_id": enc_id,
+                            "job_url": canonical_link + "?lid=abc&securityId=xyz",
+                            "title": "AI负责人",
+                            "company": "雷特科技",
+                            "jd": "负责大模型 Agent 与 RAG 知识库产品规划与 0-1 落地。",
+                            "include_greetings": False,
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(score_req, timeout=5) as r0:
+                    s0 = json.loads(r0.read().decode("utf-8"))
+                self.assertEqual(s0["local_status"]["job_id"], expected_job_id)
+                self.assertFalse(s0["local_status"]["in_extension_batch"])
+
+                # 2. Save full detail-page record with auto_star=True
+                save_req1 = Request(
+                    f"http://127.0.0.1:{port}/api/save-extension-job",
+                    data=json.dumps(
+                        {
+                            "encrypt_job_id": enc_id,
+                            "job_url": canonical_link + "?lid=abc",
+                            "title": "AI负责人（跨境电商）",
+                            "company": "雷特科技",
+                            "salary": "30-60K·13薪",
+                            "location": "深圳·龙华区",
+                            "tags": "10年以上 | 本科",
+                            "boss_title": "招聘经理",
+                            "boss_active_status": "今日活跃",
+                            "company_industry": "电子商务",
+                            "company_scale": "1000-9999人",
+                            "company_stage": "不需要融资",
+                            "welfare": "五险一金 | 年终奖",
+                            "company_intro": "雷特科技成立于2018年，服务全国高校、中小学与幼儿园及企业级客户。",
+                            "established_date": "2018-05-12",
+                            "registered_capital": "1000万人民币",
+                            "work_address": "深圳南山区侨城坊11栋",
+                            "company_full_name": "深圳市雷特科技有限公司",
+                            "skills": ["RAG/知识库", "大模型/Agent"],
+                            "jd": "岗位职责：负责企业级大模型 Agent 与 RAG 知识库落地。",
+                            "auto_star": True,
+                            "status": "已打招呼待回复",
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(save_req1, timeout=5) as r1:
+                    saved1 = json.loads(r1.read().decode("utf-8"))
+                self.assertTrue(saved1["ok"])
+                self.assertEqual(saved1["action"], "created")
+                self.assertEqual(saved1["job_id"], expected_job_id)
+                self.assertEqual(saved1["total_saved"], 1)
+                self.assertTrue(saved1["annotation"]["starred"])
+                self.assertEqual(saved1["annotation"]["status"], "已打招呼待回复")
+
+                # 3. Re-save same job from dual-pane list with PUA-garbled salary & empty scale -> must preserve plain salary & non-empty fields
+                save_req2 = Request(
+                    f"http://127.0.0.1:{port}/api/save-extension-job",
+                    data=json.dumps(
+                        {
+                            "encrypt_job_id": enc_id,
+                            "title": "AI负责人（跨境电商）",
+                            "company": "雷特科技",
+                            "salary": "\ue034\ue031-\ue037\ue031K·\ue032\ue034薪",
+                            "company_scale": "",
+                            "company_stage": "",
+                            "welfare": "",
+                            "jd": "岗位职责：负责企业级大模型 Agent 与 RAG 知识库落地（更新）。",
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(save_req2, timeout=5) as r2:
+                    saved2 = json.loads(r2.read().decode("utf-8"))
+                self.assertEqual(saved2["action"], "updated")
+                self.assertEqual(saved2["total_saved"], 1)
+
+                jobs_doc = json.loads((res_dir / "boss_jobs_extension_saved.json").read_text(encoding="utf-8"))
+                self.assertEqual(jobs_doc["total"], 1)
+                self.assertEqual(jobs_doc["jobs"][0]["salary"], "30-60K·13薪")
+                self.assertEqual(jobs_doc["jobs"][0]["company_scale"], "1000-9999人")
+                self.assertEqual(jobs_doc["jobs"][0]["welfare"], "五险一金 | 年终奖")
+
+                details_doc = json.loads((res_dir / "boss_details_extension_saved.json").read_text(encoding="utf-8"))
+                self.assertEqual(details_doc[0]["established_date"], "2018-05-12")
+                self.assertEqual(details_doc[0]["registered_capital"], "1000万人民币")
+                self.assertEqual(details_doc[0]["work_address"], "深圳南山区侨城坊11栋")
+                self.assertIn("雷特科技成立于2018年", details_doc[0]["company_intro"])
+
+                # 4. Save a second distinct job -> same single batch, total_saved == 2
+                save_req3 = Request(
+                    f"http://127.0.0.1:{port}/api/save-extension-job",
+                    data=json.dumps(
+                        {
+                            "title": "高级AI产品经理",
+                            "company": "星辰科技",
+                            "jd": "负责 AI SaaS 平台建设与 Prompt 评测。",
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(save_req3, timeout=5) as r3:
+                    saved3 = json.loads(r3.read().decode("utf-8"))
+                self.assertEqual(saved3["action"], "created")
+                self.assertEqual(saved3["total_saved"], 2)
+
+                # 5. Viewer auto-discovers & pairs extension_saved batch + score-adhoc sees in_extension_batch=True
+                catalog = module.scan_result_directory(str(res_dir))
+                self.assertEqual([f["filename"] for f in catalog["jobs_files"]], ["boss_jobs_extension_saved.json"])
+                self.assertEqual([f["filename"] for f in catalog["details_files"]], ["boss_details_extension_saved.json"])
+                ds = module.load_dataset(str(res_dir), jobs_filename="boss_jobs_extension_saved.json")
+                self.assertEqual(len(ds["jobs"]), 2)
+                self.assertEqual(len(ds["details"]), 2)
+                # Ensure company_intro containing '幼儿园' does NOT pollute JD hard-fail detection
+                self.assertFalse(
+                    any("幼儿园" in hf for hf in ds["matches"][expected_job_id]["hard_fails"])
+                )
+
+                with urlopen(score_req, timeout=5) as r_after:
+                    s_after = json.loads(r_after.read().decode("utf-8"))
+                self.assertTrue(s_after["local_status"]["in_extension_batch"])
+                self.assertTrue(s_after["local_status"]["in_any_local_batch"])
+                self.assertEqual(s_after["local_status"]["saved_company_meta"]["established_date"], "2018-05-12")
+                self.assertEqual(s_after["local_status"]["saved_company_meta"]["registered_capital"], "1000万人民币")
+                self.assertEqual(s_after["local_status"]["saved_company_meta"]["work_address"], "深圳南山区侨城坊11栋")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        web_dir = ROOT_PATH / "scripts" / "viewer" / "web"
+        self.assertIn('id="modalTabCompany"', (web_dir / "index.html").read_text(encoding="utf-8"))
+        self.assertIn("renderModalCompanyBody", (web_dir / "js" / "modal-detail.js").read_text(encoding="utf-8"))
+
+
+class AdhocSignalAndEnhancedValidityTests(unittest.TestCase):
+    def test_v31_signal_rules_and_cross_history_checks(self):
+        import hashlib
+
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            out_dir = root / "04_outputs"
+            base_dir = root / "base_resumes"
+            res_dir.mkdir()
+            out_dir.mkdir()
+            base_dir.mkdir()
+
+            # Prepare historical batch (40 days ago) for LONG_HANGING & CROSS_COMPANY_DUP
+            enc_hang = "hangJobEncId0001"
+            hang_link = f"https://www.zhipin.com/job_detail/{enc_hang}.html"
+            hang_jid = hashlib.md5(hang_link.encode("utf-8")).hexdigest()[:16]
+            shared_jd = (
+                "岗位职责：\n"
+                "1. 负责企业级AI大模型智能体 Agent Workflow 与 RAG 知识库产品规划与0-1落地。\n"
+                "2. 建立完整的评测指标体系与 Badcase 归因机制，持续优化模型输出质量。\n"
+                "3. 协同算法、工程与业务团队推进多端产品迭代交付与商业化变现。\n"
+                "任职要求：\n"
+                "1. 本科及以上学历，5年以上B端SaaS或AI产品经理经验，具备强业务抽象能力。\n"
+                "2. 熟悉 Prompt 工程、向量检索、工作流编排与大模型应用落地全流程。\n"
+                "3. 良好的跨部门沟通与项目管理能力，有成功商业化项目案例优先。"
+            )
+            (res_dir / "boss_jobs_20261001_1000.json").write_text(
+                json.dumps(
+                    {
+                        "keyword": "AI产品经理",
+                        "city": "深圳",
+                        "scraped_at": "2026-10-01T10:00:00",
+                        "jobs": [
+                            {
+                                "job_id": hang_jid,
+                                "title": "高级AI产品经理",
+                                "boss_name": "老牌外包公司A",
+                                "salary": "30-45K",
+                                "job_link": hang_link,
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            (res_dir / "boss_details_20261001_1000.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "job_id": hang_jid,
+                            "company": "老牌外包公司A",
+                            "title": "高级AI产品经理",
+                            "jd": shared_jd,
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            server = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                output_dir=str(out_dir),
+                base_resumes_dir=str(base_dir),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            try:
+                def post_score(payload):
+                    req = Request(
+                        f"http://127.0.0.1:{port}/api/score-adhoc",
+                        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json; charset=utf-8"},
+                        method="POST",
+                    )
+                    with urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                # 1. dom_plain / api_passive salary gets full +5 source score + established>=3y boost
+                r_good = post_score({
+                    "title": "高级AI产品经理",
+                    "company": "稳健科技",
+                    "boss_title": "招聘经理",
+                    "boss_active_status": "刚刚活跃",
+                    "salary": "30-45K·14薪",
+                    "salary_source": "api_passive",
+                    "location": "深圳·南山区·科技园",
+                    "company_scale": "100-499人",
+                    "company_stage": "不需要融资",
+                    "company_industry": "人工智能",
+                    "established_date": "2018-05-01",
+                    "registered_capital": "2000万人民币",
+                    "work_address": "深圳南山区科技园A座",
+                    "company_intro": "稳健科技专注企业级AI应用与智能体研发，服务数百家大中型企业客户，拥有完整自研产品矩阵与成熟商业化体系。" * 2,
+                    "skills": ["Agent", "RAG"],
+                    "welfare": "五险一金 | 年终奖",
+                    "jd": "岗位职责：\n1. 负责SaaS与AI智能体产品规划。\n2. 搭建Prompt评测与知识库体系。\n3. 推动商业化增长。\n任职要求：\n1. 5年以上B端AI产品经验，懂大模型与工作流。",
+                    "include_greetings": False,
+                })
+                sig_good = r_good["signal"]
+                self.assertEqual(sig_good["tier"], "A")
+                self.assertEqual(sig_good["subscores"]["salary"], 15)
+                self.assertTrue(any("实体工商资历" in p for p in sig_good["positives"]))
+
+                # 2. Young startup (< 1 year) -> soft -3 penalty only, NOT hard cap
+                r_young = post_score({
+                    "title": "AI产品经理",
+                    "company": "极新初创",
+                    "boss_title": "创始人",
+                    "boss_active_status": "在线",
+                    "salary": "30-45K",
+                    "salary_source": "dom_plain",
+                    "location": "深圳·南山区",
+                    "company_scale": "20-99人",
+                    "company_stage": "天使轮",
+                    "established_date": "2026-09-01",
+                    "jd": "岗位职责：\n1. 负责AI产品0-1规划。\n2. 推进Agent落地。\n3. 优化用户体验。\n任职要求：\n1. 熟悉LLM与RAG。",
+                    "include_greetings": False,
+                })
+                sig_young = r_young["signal"]
+                self.assertEqual(sig_young["flags"], [])
+                self.assertTrue(any("成立不足 1 年" in r for r in sig_young["risks"]))
+
+                # 3. Official goldHunter + JOB_CLOSED hard caps
+                r_closed = post_score({
+                    "title": "AI产品经理",
+                    "company": "某公司",
+                    "job_status": "closed",
+                    "goldHunter": True,
+                    "jd": shared_jd,
+                    "include_greetings": False,
+                })
+                sig_closed = r_closed["signal"]
+                self.assertIn("JOB_CLOSED", sig_closed["flags"])
+                self.assertIn("AGENCY_OUTSOURCE", sig_closed["flags"])
+                self.assertLessEqual(sig_closed["score"], 20)
+                self.assertEqual(sig_closed["tier"], "D")
+
+                # 4. Historical LONG_HANGING (>= 30 days) on same job_id
+                r_hang = post_score({
+                    "encrypt_job_id": enc_hang,
+                    "job_url": hang_link,
+                    "title": "高级AI产品经理",
+                    "company": "老牌外包公司A",
+                    "boss_active_status": "今日活跃",
+                    "salary": "30-45K",
+                    "salary_source": "api_passive",
+                    "jd": shared_jd,
+                    "include_greetings": False,
+                })
+                sig_hang = r_hang["signal"]
+                self.assertIn("LONG_HANGING", sig_hang["flags"])
+                self.assertLessEqual(sig_hang["score"], 60)
+
+                # 5. Cross-company 12-gram duplicate against local history
+                r_dup = post_score({
+                    "title": "高级AI产品经理",
+                    "company": "换皮公司B",
+                    "boss_active_status": "在线",
+                    "salary": "30-45K",
+                    "salary_source": "api_passive",
+                    "jd": shared_jd,
+                    "include_greetings": False,
+                })
+                sig_dup = r_dup["signal"]
+                self.assertIn("CROSS_COMPANY_DUP", sig_dup["flags"])
+                self.assertLessEqual(sig_dup["score"], 55)
+                self.assertTrue(any("老牌外包公司A" in r for r in sig_dup["risks"]))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+
 if __name__ == "__main__":
     unittest.main()

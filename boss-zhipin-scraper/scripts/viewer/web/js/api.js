@@ -99,6 +99,23 @@ export async function saveMasterCustomGreeting(templateId, text) {
   return data;
 }
 
+export async function scoreAdhocJd(payload) {
+  const resp = await fetch("/api/score-adhoc", {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || "即时 JD 评分失败");
+  }
+  if (data.greetings) {
+    state.masterGreetingsData = data.greetings;
+    state.masterGreetingsLoaded = true;
+  }
+  return data;
+}
+
 export async function preloadMasterGreetings() {
   if (state.importedMode && (!state.outputFolders || !state.outputFolders.exists)) {
     return null;

@@ -22,6 +22,7 @@
           </div>
         </div>
         <div class="dir-bar">
+          <button type="button" class="btn btn-sm btn-primary" id="adhocScoreBtn" title="粘贴任意平台岗位 JD，即时计算 M1-M3 匹配度与招呼语">⚡ 即时 JD 速评</button>
           <span>数据目录</span>
           <span class="dir-path" id="resultDirText" title="">加载中...</span>
           <button type="button" class="btn btn-sm" id="refreshBtn">刷新目录</button>
@@ -368,6 +369,7 @@
         <button type="button" class="modal-tab modal-tab-jump modal-tab-signal" id="modalJumpSignal" title="定位到岗位有效性诊断">有效性诊断</button>
         <button type="button" class="modal-tab modal-tab-jump modal-tab-note" id="modalJumpNote" title="定位到我的备注">备注</button>
         <span class="modal-tab-divider" aria-hidden="true"></span>
+        <button type="button" class="modal-tab" id="modalTabCompany" role="tab" aria-selected="false">公司介绍</button>
         <button type="button" class="modal-tab" id="modalTabGreeting" role="tab" aria-selected="false" disabled>打招呼话术</button>
         <button type="button" class="modal-tab" id="modalTabAnalysis" role="tab" aria-selected="false" disabled>匹配分析 &amp; 面试稿</button>
       </div>
@@ -466,6 +468,57 @@
             <button type="button" class="btn btn-sm" id="batchPriorityCancelBtn">取消</button>
             <button type="button" class="btn btn-sm btn-primary" id="batchPriorityConfirmBtn" disabled>确认设置</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 即时 JD 速评弹窗（V3.0） -->
+  <div class="modal-backdrop" id="adhocScoreModal" role="dialog" aria-modal="true" aria-labelledby="adhocScoreModalTitle">
+    <div class="modal-dialog adhoc-score-dialog">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-wrap">
+            <h2 class="modal-title" id="adhocScoreModalTitle">⚡ 即时 JD 速评（M1–M3 离线匹配）</h2>
+            <div class="note-modal-subtitle">粘贴任意平台岗位 JD（BOSS / 猎聘 / 脉脉 / 微信群），毫秒级生成离线匹配诊断卡与母版招呼语</div>
+          </div>
+          <button type="button" class="btn btn-sm" id="adhocScoreCloseBtn" aria-label="关闭即时 JD 速评弹窗">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="modal-body adhoc-score-body">
+        <div class="adhoc-input-section">
+          <div class="adhoc-form-grid">
+            <div class="adhoc-field">
+              <label for="adhocTitleInput" class="adhoc-label">岗位名称（建议填写，影响原型/领域权重）</label>
+              <input type="text" id="adhocTitleInput" class="adhoc-input" placeholder="如：AI产品经理（智能体方向）" maxlength="120" />
+            </div>
+            <div class="adhoc-field">
+              <label for="adhocCompanyInput" class="adhoc-label">公司名称（可选）</label>
+              <input type="text" id="adhocCompanyInput" class="adhoc-input" placeholder="如：某科技有限公司" maxlength="120" />
+            </div>
+            <div class="adhoc-field">
+              <label for="adhocIndustryInput" class="adhoc-label">行业 / 技能词（可选）</label>
+              <input type="text" id="adhocIndustryInput" class="adhoc-input" placeholder="如：人工智能 / Agent, Prompt, RAG" maxlength="200" />
+            </div>
+          </div>
+          <div class="adhoc-field adhoc-jd-field">
+            <div class="adhoc-label-row">
+              <label for="adhocJdTextarea" class="adhoc-label">岗位 JD 正文（必填，支持直接粘贴整段招聘内容）</label>
+              <span class="adhoc-char-count" id="adhocJdCharCount">0 字</span>
+            </div>
+            <textarea id="adhocJdTextarea" class="adhoc-jd-textarea" rows="7" placeholder="粘贴岗位职责与任职要求（支持 Ctrl+Enter 立即评分）..."></textarea>
+          </div>
+          <div class="adhoc-action-row">
+            <div class="adhoc-history-bar" id="adhocHistoryBar" style="display:none;"></div>
+            <div class="modal-toolbar-group adhoc-action-btns">
+              <button type="button" class="btn btn-sm" id="adhocClearBtn">清空</button>
+              <button type="button" class="btn btn-sm btn-primary" id="adhocSubmitBtn">立即评分 (Ctrl+Enter)</button>
+            </div>
+          </div>
+        </div>
+        <div class="adhoc-result-section" id="adhocResultSection" style="display:none;">
+          <div class="adhoc-result-header" id="adhocResultHeader"></div>
+          <div id="adhocMatchCardMount"></div>
         </div>
       </div>
     </div>

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,17 @@ _BONUS_HEADER_RE = re.compile(
 )
 _SOFTENER_RE = re.compile(r"(?:优先|加分|更佳|熟悉即可|了解即可|加分项|非必须|不限)")
 _TITLE_OR_TAG_SOFTENER_RE = re.compile(r"(?:优先|加分|更佳|非必须)")
+_PM_ROLE_ALLOW_RE = re.compile(
+    r"产品经理|产品专家|产品总监|产品负责人|产品策划|AI负责人|AI产品|产品架构|PM\b",
+    re.I,
+)
+_NON_PM_ROLE_RE = re.compile(
+    r"架构师|研发工程师|开发工程师|算法工程师|大模型工程师|前端|后端|全栈|测试工程师|QA|运维|SRE|"
+    r"设计师|UI|UX|交互设计|视觉设计|原画|美术|"
+    r"销售|商务|BD|售前|售后|客户成功|交付|Delivery|实施工程师|"
+    r"运营|增长运营|内容运营|HR|招聘|人力|财务|会计|法务|行政|采购|供应链专员",
+    re.I,
+)
 
 # 6 hard-gap dimensions grounded in guardrails.md (zero false claims of missing skills)
 # Format: (code, label, zh_terms, ascii_terms)
@@ -718,13 +730,14 @@ def _compute_archetype_scores(sections: dict[str, str]) -> tuple[dict[str, int],
     total_signal = sum(dim_strength.values())
     title_text = sections.get("title_and_tags", "")
     title_low = title_text.lower()
+    has_pm_title = bool(_PM_ROLE_ALLOW_RE.search(title_text))
 
     raw_scores: dict[str, int] = {}
     for tpl in TEMPLATE_IDS:
         weights = _TEMPLATE_DIM_WEIGHTS[tpl]
         weighted_sum = sum(dim_strength[d] * weights[d] for d in _ARCHETYPE_LEXICON)
         if total_signal <= 0.1:
-            base = 18.0
+            base = 6.0 if has_pm_title else 0.0
         else:
             # Normalize against both absolute signal depth and relative share
             abs_part = min(28.0, weighted_sum * 2.1)
@@ -759,7 +772,8 @@ def evaluate_job_match(
     dom = domain_info if isinstance(domain_info, dict) else evaluate_job_domain(j, d)
     domain_tags = list(dom.get("tags") or [])
 
-    arch_scores, _dim_strength = _compute_archetype_scores(sections)
+    arch_scores, dim_strength = _compute_archetype_scores(sections)
+    total_signal = sum(dim_strength.values())
 
     # Extract core JD legal keywords prioritized across title + duty + req_main
     priority_text = "\n".join(
@@ -771,17 +785,38 @@ def evaluate_job_match(
 
     master_terms = pool.get("master_terms") or _COLD_START_TEMPLATE_TERMS
 
+    # Role mismatch gate: block obvious non-PM titles (architect/engineer/designer/sales/delivery)
+    title_raw = str(j.get("title") or "").strip()
+    role_mismatch = bool(
+        title_raw and _NON_PM_ROLE_RE.search(title_raw) and not _PM_ROLE_ALLOW_RE.search(title_raw)
+    )
+    if role_mismatch:
+        hard_fails = list(hard_fails) + [
+            {
+                "code": "ROLE_MISMATCH",
+                "label": "非目标职能",
+                "zone": "title",
+                "token": title_raw,
+                "summary": f"非目标职能({title_raw})",
+            }
+        ]
+
+    has_any_signal = (total_signal > 0.1) or bool(jd_legal_terms) or bool(domain_tags)
+
     # Dim 3: Industry/domain affinity (0-20)
     if domain_tags:
         domain_score = max(_DOMAIN_AFFINITY.get(tag, 12) for tag in domain_tags)
+    elif has_any_signal:
+        domain_score = 8
     else:
-        domain_score = 15  # generic internet/AI software
+        domain_score = 0
 
     # Dim 4: Penalty
     hf_count = len(hard_fails)
     hf_penalty = -35 if hf_count >= 2 else (-15 if hf_count == 1 else 0)
     # Count forbidden terms not already represented by a Hard Fail category
-    fb_penalty = -min(12, max(0, len(forbidden_hits) - hf_count) * 3) if forbidden_hits else 0
+    non_role_hf = hf_count - (1 if role_mismatch else 0)
+    fb_penalty = -min(12, max(0, len(forbidden_hits) - non_role_hf) * 3) if forbidden_hits else 0
     total_penalty = max(-35, hf_penalty + fb_penalty)
 
     template_scores: dict[str, int] = {}
@@ -790,15 +825,17 @@ def evaluate_job_match(
         t_vocab = master_terms.get(tpl, _COLD_START_TEMPLATE_TERMS[tpl])
         if jd_legal_terms:
             hit_cnt = sum(1 for kw in jd_legal_terms if kw in t_vocab)
-            kw_score = min(30, int(round(12 + 18 * (hit_cnt / len(jd_legal_terms)))))
+            kw_score = min(30, int(round(30 * (hit_cnt / len(jd_legal_terms)))))
             missing = [kw for kw in jd_legal_terms if kw not in t_vocab][:5]
         else:
-            kw_score = 15
+            kw_score = 0
             missing = []
 
         raw_total = arch_scores[tpl] + kw_score + domain_score + total_penalty
         capped = max(0, min(100, raw_total))
-        if hf_count >= 2:
+        if not has_any_signal:
+            capped = 0
+        elif role_mismatch or hf_count >= 2:
             capped = min(45, capped)
         elif hf_count == 1:
             capped = min(79, capped)
@@ -819,7 +856,7 @@ def evaluate_job_match(
     best_sub = tpl_details[raw_best_tpl]
     missing_kws = best_sub["missing"]
 
-    if hf_count >= 2 or best_score < 50:
+    if role_mismatch or hf_count >= 2 or best_score < 50:
         grade = "C"
     elif hf_count == 0 and best_score >= 80:
         grade = "A"
@@ -876,7 +913,11 @@ def evaluate_job_match(
         "missing_keywords": missing_kws,
         "recommended_base": rec_base,
         "recommended_base_source": rec_source,
-        "reason": "；".join(reason_parts) if reason_parts else "通用 AI/SaaS 岗位匹配",
+        "reason": (
+            "；".join(reason_parts)
+            if reason_parts
+            else ("未检测到有效岗位或业务领域信号" if not has_any_signal else "通用 AI/SaaS 岗位匹配")
+        ),
     }
 
 
@@ -928,3 +969,94 @@ def evaluate_dataset_matches(
             base_pool=base_pool,
         )
     return result
+
+
+def _normalize_adhoc_skills(raw_skills: Any) -> list[str]:
+    if isinstance(raw_skills, list):
+        items = [str(s or "").strip() for s in raw_skills]
+    elif isinstance(raw_skills, str):
+        items = [s.strip() for s in re.split(r"[,，、/|；;\n]+", raw_skills)]
+    else:
+        items = []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out[:30]
+
+
+def evaluate_adhoc_jd(
+    payload: dict[str, Any],
+    *,
+    base_resumes_dir: str | Path | None = None,
+    outputs_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Score a single ad-hoc JD payload (from viewer modal or browser extension) in memory."""
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须为 JSON 对象")
+
+    jd_text = str(payload.get("jd") or "").strip()
+    if not jd_text:
+        raise ValueError("请输入岗位 JD 内容")
+
+    t0 = time.perf_counter()
+    title = str(payload.get("title") or "").strip()[:120]
+    company = str(payload.get("company") or "").strip()[:120]
+    industry = str(payload.get("industry") or "").strip()[:120]
+    salary = str(payload.get("salary") or "").strip()[:60]
+    location = str(payload.get("location") or "").strip()[:80]
+    source = str(payload.get("source") or "viewer_modal").strip()[:40] or "viewer_modal"
+    skills_list = _normalize_adhoc_skills(payload.get("skills") if payload.get("skills") is not None else payload.get("tags"))
+    skills_str = " | ".join(skills_list)
+
+    job = {
+        "job_id": str(payload.get("job_id") or "").strip()[:64],
+        "title": title,
+        "boss_name": company,
+        "company_industry": industry,
+        "salary": salary,
+        "location": location,
+        "skills": skills_str,
+        "tags": skills_str,
+        "job_link": str(payload.get("job_url") or payload.get("job_link") or "").strip()[:300],
+    }
+    detail = {
+        "job_id": job["job_id"],
+        "company": company,
+        "salary": salary,
+        "location": location,
+        "skill_tags": skills_list,
+        "tags_list": skills_str,
+        "jd": jd_text,
+        "job_link": job["job_link"],
+    }
+
+    domain_info = evaluate_job_domain(job, detail)
+    base_pool = load_base_candidates(base_resumes_dir=base_resumes_dir, outputs_dir=outputs_dir)
+    match_info = evaluate_job_match(
+        job,
+        detail,
+        domain_info=domain_info,
+        annotation=None,
+        base_pool=base_pool,
+    )
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return {
+        "ok": True,
+        "elapsed_ms": elapsed_ms,
+        "source": source,
+        "input_summary": {
+            "title": title,
+            "company": company,
+            "industry": industry,
+            "salary": salary,
+            "location": location,
+            "skills": skills_list,
+            "jd_chars": len(jd_text),
+        },
+        "domain": domain_info,
+        "match": match_info,
+    }

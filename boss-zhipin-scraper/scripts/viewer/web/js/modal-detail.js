@@ -103,15 +103,25 @@ export function syncModalTabsUI(row) {
     ? `查看最新匹配分析与面试稿（${outInfo.latest_dir_name}）`
     : "暂无已生成的简历产物";
 
-  if (!hasOutput && state.activeModalTab !== "jd") {
+  if (!hasOutput && state.activeModalTab !== "jd" && state.activeModalTab !== "company") {
     state.activeModalTab = "jd";
+  }
+  const d = (row && row.detail) || {};
+  const hasCompanyIntro = Boolean(String(d.company_intro || "").trim());
+  if (el.modalTabCompany) {
+    el.modalTabCompany.textContent = hasCompanyIntro ? "公司介绍 · 有" : "公司介绍";
+    el.modalTabCompany.title = hasCompanyIntro
+      ? "查看公司工商信息、办公地址与公司介绍"
+      : "查看公司基本信息（暂未收录公司介绍正文）";
   }
   const pairs = [
     ["jd", el.modalTabJd],
+    ["company", el.modalTabCompany],
     ["greeting", el.modalTabGreeting],
     ["analysis", el.modalTabAnalysis],
   ];
   for (const [key, btn] of pairs) {
+    if (!btn) continue;
     const isActive = state.activeModalTab === key;
     btn.classList.toggle("active", isActive);
     btn.setAttribute("aria-selected", String(isActive));
@@ -157,6 +167,8 @@ export function renderActiveModalTab(options = {}) {
   syncModalTabsUI(row);
   if (state.activeModalTab === "jd") {
     renderModalJdBody(row);
+  } else if (state.activeModalTab === "company") {
+    renderModalCompanyBody(row);
   } else if (state.activeModalTab === "greeting") {
     renderModalOutputTab("greeting", row);
   } else if (state.activeModalTab === "analysis") {
@@ -165,6 +177,119 @@ export function renderActiveModalTab(options = {}) {
   if (!options.skipScrollReset) {
     el.modalBody.scrollTop = 0;
   }
+}
+
+export function renderModalCompanyBody(row) {
+  el.modalBody.textContent = "";
+  const j = (row && row.job) || {};
+  const d = (row && row.detail) || {};
+
+  const companyName = String(d.company_full_name || j.boss_name || d.company || "").trim() || "未标注企业名称";
+  const shortName = String(j.boss_name || d.company || "").trim();
+  const established = String(d.established_date || "").trim();
+  const capital = String(d.registered_capital || "").trim();
+  const workAddress = String(d.work_address || "").trim();
+  const intro = String(d.company_intro || "").trim();
+
+  const infoCard = document.createElement("div");
+  infoCard.className = "company-info-card";
+
+  const infoHead = document.createElement("div");
+  infoHead.className = "company-card-head";
+  const headTitle = document.createElement("div");
+  headTitle.className = "company-card-title";
+  headTitle.textContent = "公司工商与办公信息";
+  infoHead.appendChild(headTitle);
+  const compUrl = safeHttpUrl(j.company_link);
+  if (compUrl) {
+    const link = document.createElement("a");
+    link.className = "btn btn-sm";
+    link.href = compUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "打开 BOSS 公司页";
+    infoHead.appendChild(link);
+  }
+  infoCard.appendChild(infoHead);
+
+  const grid = document.createElement("div");
+  grid.className = "company-info-grid";
+  const fields = [
+    ["企业名称", shortName && companyName !== shortName ? `${companyName}（${shortName}）` : companyName],
+    ["所属行业", String(j.company_industry || "").trim() || "未标注"],
+    ["成立日期", established || "暂未收录"],
+    ["注册资金", capital || "暂未收录"],
+    ["人员规模", String(j.company_scale || "").trim() || "未标注"],
+    ["融资阶段", String(j.company_stage || "").trim() || "未标注"],
+  ];
+  for (const [label, val] of fields) {
+    const cell = document.createElement("div");
+    cell.className = "company-info-cell";
+    const kEl = document.createElement("span");
+    kEl.className = "company-info-key";
+    kEl.textContent = label;
+    const vEl = document.createElement("span");
+    vEl.className = "company-info-val";
+    vEl.textContent = val;
+    cell.append(kEl, vEl);
+    grid.appendChild(cell);
+  }
+  infoCard.appendChild(grid);
+
+  const addrRow = document.createElement("div");
+  addrRow.className = "company-address-row";
+  const addrLeft = document.createElement("div");
+  addrLeft.className = "company-address-text";
+  const addrKey = document.createElement("span");
+  addrKey.className = "company-info-key";
+  addrKey.textContent = "办公地址：";
+  const addrVal = document.createElement("span");
+  addrVal.className = "company-info-val";
+  addrVal.textContent = workAddress || String(j.location || d.location || "").trim() || "暂未收录";
+  addrLeft.append(addrKey, addrVal);
+  addrRow.appendChild(addrLeft);
+
+  if (workAddress) {
+    const copyAddrBtn = document.createElement("button");
+    copyAddrBtn.type = "button";
+    copyAddrBtn.className = "btn btn-sm";
+    copyAddrBtn.textContent = "复制地址";
+    copyAddrBtn.addEventListener("click", () => copyTextWithFallback(workAddress, "已复制办公地址"));
+    addrRow.appendChild(copyAddrBtn);
+  }
+  infoCard.appendChild(addrRow);
+  el.modalBody.appendChild(infoCard);
+
+  const introCard = document.createElement("div");
+  introCard.className = "company-intro-card";
+  const introHead = document.createElement("div");
+  introHead.className = "company-card-head";
+  const introTitle = document.createElement("div");
+  introTitle.className = "company-card-title";
+  introTitle.textContent = intro ? `公司介绍（${intro.length} 字）` : "公司介绍";
+  introHead.appendChild(introTitle);
+  if (intro) {
+    const copyIntroBtn = document.createElement("button");
+    copyIntroBtn.type = "button";
+    copyIntroBtn.className = "btn btn-sm";
+    copyIntroBtn.textContent = "复制公司介绍";
+    copyIntroBtn.addEventListener("click", () => copyTextWithFallback(intro, "已复制公司介绍"));
+    introHead.appendChild(copyIntroBtn);
+  }
+  introCard.appendChild(introHead);
+
+  if (intro) {
+    const introBody = document.createElement("div");
+    introBody.className = "company-intro-body";
+    introBody.textContent = intro;
+    introCard.appendChild(introBody);
+  } else {
+    const empty = document.createElement("div");
+    empty.className = "jd-missing";
+    empty.textContent = "该岗位暂未收录公司介绍正文（可在 BOSS 独立详情页点击插件「保存到本地池 / 更新本地池」自动补齐，且与 JD 评分严格隔离）。";
+    introCard.appendChild(empty);
+  }
+  el.modalBody.appendChild(introCard);
 }
 
 export function jumpToModalJdSection(sectionId) {

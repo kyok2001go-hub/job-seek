@@ -21,15 +21,19 @@ from .constants import (
     DEFAULT_RESULT_DIR,
     FRONTEND_CSS_FILES,
     FRONTEND_JS_FILES,
+    MAX_ADHOC_SCORE_BODY_BYTES,
     MAX_ANNOTATION_BODY_BYTES,
     MAX_OPEN_FOLDER_BODY_BYTES,
     MAX_REFRESH_BODY_BYTES,
+    MAX_SAVE_JOB_BODY_BYTES,
     NONE_DETAIL_SENTINEL,
+    VIEWER_API_VERSION,
     WEB_DIR,
     boss,
     resolve_safe_static_path,
 )
 from .dataset import load_dataset, scan_result_directory
+from .matcher import evaluate_adhoc_jd
 from .outputs import (
     open_master_folder,
     open_output_folder,
@@ -38,6 +42,8 @@ from .outputs import (
     save_master_custom_greeting,
     scan_output_directory,
 )
+from .saved_jobs import lookup_local_job_status, save_extension_job
+from .signals import evaluate_adhoc_signal
 
 _html_provider = None
 
@@ -144,6 +150,18 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             self._send_bytes(HTTPStatus.OK, content_type, asset_bytes)
             return
 
+        if parsed.path == "/api/health":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "service": "boss-job-viewer",
+                    "version": VIEWER_API_VERSION,
+                    "boot_id": getattr(self.server, "boot_id", ""),
+                },
+            )
+            return
+
         if parsed.path == "/api/files":
             catalog = scan_result_directory(self.result_dir)
             catalog["output_folders"] = scan_output_directory(self.output_dir)
@@ -223,12 +241,18 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             "/api/open-output-folder",
             "/api/open-master-folder",
             "/api/master-custom-greeting",
+            "/api/score-adhoc",
+            "/api/save-extension-job",
         ):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {parsed.path}"})
             return
 
         if parsed.path == "/api/refresh-targets":
             max_bytes = MAX_REFRESH_BODY_BYTES
+        elif parsed.path == "/api/score-adhoc":
+            max_bytes = MAX_ADHOC_SCORE_BODY_BYTES
+        elif parsed.path == "/api/save-extension-job":
+            max_bytes = MAX_SAVE_JOB_BODY_BYTES
         elif parsed.path in ("/api/open-output-folder", "/api/open-master-folder"):
             max_bytes = MAX_OPEN_FOLDER_BODY_BYTES
         else:
@@ -259,6 +283,24 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
                 result = open_master_folder(self.base_resumes_dir, payload)
             elif parsed.path == "/api/master-custom-greeting":
                 result = save_master_custom_greeting(self.base_resumes_dir, payload)
+            elif parsed.path == "/api/score-adhoc":
+                result = evaluate_adhoc_jd(
+                    payload,
+                    base_resumes_dir=self.base_resumes_dir,
+                    outputs_dir=self.output_dir,
+                )
+                if payload.get("include_greetings", True):
+                    result["greetings"] = read_master_greetings(self.base_resumes_dir)
+                local_status = lookup_local_job_status(self.result_dir, payload)
+                result["local_status"] = local_status
+                if payload.get("include_signal", True):
+                    result["signal"] = evaluate_adhoc_signal(
+                        payload,
+                        result_dir=self.result_dir,
+                        derived_job_id=local_status.get("job_id", ""),
+                    )
+            elif parsed.path == "/api/save-extension-job":
+                result = save_extension_job(self.result_dir, payload)
             elif isinstance(payload, dict) and "keys" in payload:
                 result = batch_update_annotations(self.result_dir, payload)
             else:

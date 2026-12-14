@@ -36,20 +36,26 @@ import {
   openModal,
   refreshModalMatchCard,
   renderActiveModalTab,
+  renderModalMatchCardContent,
   syncModalAnnotationControls,
 } from "./modal-detail.js";
 import {
   cancelCustomGreetingEdit,
+  clearAdhocScoreForm,
+  closeAdhocScoreModal,
   closeBatchPriorityModal,
   closeBatchStatusModal,
   closeMasterGreetingModal,
   closeNoteModal,
   copyActiveMasterGreetingAll,
+  openAdhocScoreModal,
   openBatchPriorityModal,
   openBatchStatusModal,
   openMasterGreetingModal,
   openNoteModal,
+  refreshAdhocMatchCard,
   saveNoteFromModal,
+  submitAdhocScore,
 } from "./modals-action.js";
 import {
   copyTextWithFallback,
@@ -80,7 +86,11 @@ Object.assign(hooks, {
   closeBatchStatusModal,
   closeBatchPriorityModal,
   openMasterGreetingModal,
-  refreshModalMatchCard,
+  refreshModalMatchCard: () => {
+    refreshModalMatchCard();
+    refreshAdhocMatchCard();
+  },
+  renderModalMatchCardContent,
   renderPoolPicker,
   renderTable,
   syncFilterPanelCollapseUI,
@@ -427,6 +437,10 @@ el.modalTabJd.addEventListener("click", () => {
 el.modalJumpMatch.addEventListener("click", () => jumpToModalJdSection("modalMatchCard"));
 el.modalJumpSignal.addEventListener("click", () => jumpToModalJdSection("modalSignalCard"));
 el.modalJumpNote.addEventListener("click", () => jumpToModalJdSection("modalNoteCard"));
+el.modalTabCompany.addEventListener("click", () => {
+  state.activeModalTab = "company";
+  renderActiveModalTab();
+});
 el.modalTabGreeting.addEventListener("click", () => {
   if (el.modalTabGreeting.disabled) return;
   state.activeModalTab = "greeting";
@@ -482,6 +496,17 @@ el.masterGreetingOpenDirBtn.addEventListener("click", () => {
 });
 el.masterGreetingCopyAllBtn.addEventListener("click", copyActiveMasterGreetingAll);
 
+el.adhocScoreBtn.addEventListener("click", openAdhocScoreModal);
+el.adhocScoreCloseBtn.addEventListener("click", closeAdhocScoreModal);
+el.adhocScoreModal.addEventListener("click", (e) => {
+  if (e.target === el.adhocScoreModal) closeAdhocScoreModal();
+});
+el.adhocClearBtn.addEventListener("click", clearAdhocScoreForm);
+el.adhocSubmitBtn.addEventListener("click", submitAdhocScore);
+el.adhocJdTextarea.addEventListener("input", () => {
+  el.adhocJdCharCount.textContent = `${el.adhocJdTextarea.value.length} 字`;
+});
+
 el.copyJobIdBtn.addEventListener("click", async () => {
   const row = state.filteredRows[state.activeModalIndex];
   if (!row) return;
@@ -502,6 +527,16 @@ document.addEventListener("keydown", (e) => {
       e.preventDefault();
       if (state.editingCustomGreetingTpl) cancelCustomGreetingEdit();
       else closeMasterGreetingModal();
+    }
+    return;
+  }
+  if (el.adhocScoreModal.classList.contains("open")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeAdhocScoreModal();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      submitAdhocScore();
     }
     return;
   }
