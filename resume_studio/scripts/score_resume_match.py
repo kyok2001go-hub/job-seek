@@ -67,8 +67,13 @@ def _record_to_job_and_detail(rec: dict[str, Any]) -> tuple[dict[str, Any], dict
     return job, detail
 
 
-def _load_focus_card_hints(focus_path: Path, missing_keywords: list[str], jd_text: str) -> list[dict[str, Any]]:
-    """Extract highlight card hints (with canonical_draft & L1.5 overview) relevant to missing/JD keywords."""
+def _load_focus_card_hints(
+    focus_path: Path,
+    missing_keywords: list[str],
+    jd_text: str,
+    persona_info: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Extract highlight card hints (with canonical_draft, L1.5 overview & cross-persona/module boost)."""
     if not focus_path.is_file():
         return []
     parsed = audit_resume.parse_focus_highlights(focus_path.read_text(encoding="utf-8"))
@@ -83,8 +88,17 @@ def _load_focus_card_hints(focus_path: Path, missing_keywords: list[str], jd_tex
     jd_low = jd_text.lower() if jd_text else ""
     jd_tokens = ("agent", "workflow", "rag", "prompt", "saas", "dau", "评测", "消融", "带教", "商业化", "知识库")
 
+    p_info = persona_info if isinstance(persona_info, dict) else {}
+    sec_persona = str(p_info.get("secondary") or "").strip().upper()
+    sec_card_ids = set(viewer_matcher.PERSONA_CARD_HINTS.get(sec_persona, ())) if sec_persona else set()
+    mod_card_reasons: dict[str, str] = {}
+    for mod in (p_info.get("patchable_modules") or []):
+        for cid in viewer_matcher.MODULE_CARD_HINTS.get(mod, ()):
+            mod_card_reasons.setdefault(cid, f"横切模块({mod})插拔补齐")
+
     scored: list[tuple[int, int, dict[str, Any]]] = []
     for idx, card in enumerate(ordered_cards):
+        cid = str(card.get("id") or "")
         anchors = card.get("anchors") or []
         dirs = card.get("target_directions") or []
         draft = str(card.get("canonical_draft") or "")
@@ -94,11 +108,20 @@ def _load_focus_card_hints(focus_path: Path, missing_keywords: list[str], jd_tex
         rel_score = sum(3 for t in targets if t in blob)
         if jd_low:
             rel_score += sum(1 for tok in jd_tokens if tok in blob and tok in jd_low)
+
+        rec_reasons: list[str] = []
+        if cid in mod_card_reasons:
+            rel_score += 5
+            rec_reasons.append(mod_card_reasons[cid])
+        if cid in sec_card_ids:
+            rel_score += 4
+            rec_reasons.append(f"混合副画像({sec_persona})跨界补位")
+
         total_score = rel_score + (prio_bonus_map.get(card.get("priority", ""), 0) if rel_score > 0 else 0)
 
         overview_excerpt = (overview[:220] + "…") if len(overview) > 220 else overview
         item = {
-            "id": card["id"],
+            "id": cid,
             "priority": card.get("priority", "UNRANKED"),
             "priority_rank": card.get("priority_rank", ""),
             "title": card["title"],
@@ -108,6 +131,7 @@ def _load_focus_card_hints(focus_path: Path, missing_keywords: list[str], jd_tex
             "canonical_draft": draft,
             "overview_excerpt": overview_excerpt,
             "tuning_notes": str(card.get("tuning_notes") or ""),
+            "recommend_reason": "；".join(rec_reasons) if rec_reasons else "缺口关键词对齐",
         }
         scored.append((total_score, -idx, item))
 
@@ -233,19 +257,27 @@ def build_gap_brief(
     )
     patch_candidates = [e for e in bullets_only if e["suggestion"] == "PATCH_CANDIDATE"]
 
+    p_info = match.get("persona") or {}
+    has_base_projects = bool(base_data.get("project_experiences"))
+    suggested_project_op = ""
+    if not has_base_projects and any(m in (p_info.get("patchable_modules") or []) for m in ("ai_coding", "eval_metric")):
+        suggested_project_op = "底稿当前无项目经历段，可使用 upsert_project 按需挂载个人开源项目（如 SunsetScore）补齐横切模块"
+
     return {
-        "schema_version": "v2.9-gap-brief",
+        "schema_version": "v3.2-gap-brief",
         "job_id": record.get("job_id", ""),
         "company": record.get("company", ""),
         "title": record.get("title", ""),
         "salary": record.get("salary", ""),
         "is_headhunter_hint": bool(record.get("is_headhunter_hint")),
         "domain_tags": dom_info.get("tags") or [],
+        "persona": p_info,
         "match_summary": {
             "best_template": match["best_template"],
             "score": match["score"],
             "grade": match["grade"],
             "route_tier": match["route_tier"],
+            "fit_scores": match.get("fit_scores") or {},
             "template_scores": match["template_scores"],
             "hard_fails": match["hard_fails"],
             "reason": match["reason"],
@@ -254,6 +286,9 @@ def build_gap_brief(
         "base_resume_source": "manual" if explicit_base else match.get("recommended_base_source", "cold_start"),
         "core_anchors_to_ensure": core_anchors,
         "missing_keywords": match.get("missing_keywords") or [],
+        "patchable_modules": p_info.get("patchable_modules") or [],
+        "unpatchable_modules": p_info.get("unpatchable_modules") or [],
+        "suggested_project_op": suggested_project_op,
         "forbidden_keywords": match.get("forbidden_hits") or [],
         "lock_policy": {
             "total_bullets": len(bullets_only),
@@ -261,7 +296,12 @@ def build_gap_brief(
             "min_locked_ratio": 0.70,
         },
         "base_bullet_index": entries,
-        "work_facts_hints": _load_focus_card_hints(focus_path, match.get("missing_keywords") or [], jd_text),
+        "work_facts_hints": _load_focus_card_hints(
+            focus_path,
+            match.get("missing_keywords") or [],
+            jd_text,
+            persona_info=p_info,
+        ),
         "jd_digest": {
             "duty_excerpt": sections["duty_text"][:500],
             "req_excerpt": sections["req_main"][:400],

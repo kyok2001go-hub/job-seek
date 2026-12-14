@@ -1,5 +1,6 @@
 import {
   DEFAULT_PROCESS_STATUS,
+  MATCH_TEMPLATE_LABELS,
   NONE_DETAIL_SENTINEL,
   activeRank,
   annotationKeyForJob,
@@ -112,6 +113,9 @@ export async function scoreAdhocJd(payload) {
   if (data.greetings) {
     state.masterGreetingsData = data.greetings;
     state.masterGreetingsLoaded = true;
+    if (data.greetings.template_labels && typeof data.greetings.template_labels === "object") {
+      Object.assign(MATCH_TEMPLATE_LABELS, data.greetings.template_labels);
+    }
   }
   return data;
 }
@@ -124,6 +128,9 @@ export async function preloadMasterGreetings() {
     const data = await fetchMasterGreetings();
     state.masterGreetingsData = data;
     state.masterGreetingsLoaded = true;
+    if (data && data.template_labels && typeof data.template_labels === "object") {
+      Object.assign(MATCH_TEMPLATE_LABELS, data.template_labels);
+    }
     hooks.refreshModalMatchCard?.();
     return data;
   } catch {
@@ -160,7 +167,14 @@ export async function saveAnnotationPatch(row, patch, successMsg) {
     ...patch,
     updated_at: new Date().toISOString().slice(0, 19),
   });
-  const isDefault = !nextItem.starred && !nextItem.priority && nextItem.status === DEFAULT_PROCESS_STATUS && !nextItem.note;
+  const isDefault = (
+    !nextItem.starred
+    && !nextItem.priority
+    && nextItem.status === DEFAULT_PROCESS_STATUS
+    && !nextItem.note
+    && !nextItem.persona_override
+    && !nextItem.applied_template
+  );
   if (isDefault) {
     delete state.annotations[key];
   } else {
@@ -237,7 +251,14 @@ export async function batchUpdateStatus() {
         status: targetStatus,
         updated_at: nowIso,
       });
-      const isDefault = !nextItem.starred && !nextItem.priority && nextItem.status === DEFAULT_PROCESS_STATUS && !nextItem.note;
+      const isDefault = (
+    !nextItem.starred
+    && !nextItem.priority
+    && nextItem.status === DEFAULT_PROCESS_STATUS
+    && !nextItem.note
+    && !nextItem.persona_override
+    && !nextItem.applied_template
+  );
       if (isDefault) delete state.annotations[row.annKey];
       else state.annotations[row.annKey] = nextItem;
       row.annotation = nextItem;
@@ -305,7 +326,14 @@ export async function batchUpdatePriority() {
         priority: targetPriority,
         updated_at: nowIso,
       });
-      const isDefault = !nextItem.starred && !nextItem.priority && nextItem.status === DEFAULT_PROCESS_STATUS && !nextItem.note;
+      const isDefault = (
+    !nextItem.starred
+    && !nextItem.priority
+    && nextItem.status === DEFAULT_PROCESS_STATUS
+    && !nextItem.note
+    && !nextItem.persona_override
+    && !nextItem.applied_template
+  );
       if (isDefault) delete state.annotations[row.annKey];
       else state.annotations[row.annKey] = nextItem;
       row.annotation = nextItem;

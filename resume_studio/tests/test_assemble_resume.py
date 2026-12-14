@@ -431,6 +431,57 @@ class AssembleResumeTests(unittest.TestCase):
         self.assertEqual(right_tab, 10998)
         self.assertEqual(left_tab, int(10998 * 0.27))
 
+    def test_v32_dynamic_header_tagline_replaces_positioning_and_preserves_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_path = root / "tpl_tagline.docx"
+            inp_path = root / "exp_tagline.json"
+            out_path = root / "out_tagline.docx"
+
+            doc = Document()
+            doc.add_paragraph("测试候选人")
+            p_tag = doc.add_paragraph()
+            p_tag.add_run("本科  |  ")
+            # Fragment original tagline across multiple runs like Microsoft Word does
+            p_tag.add_run("多年")
+            p_tag.add_run("B端产品")
+            p_tag.add_run("与旧标签经验")
+            doc.add_paragraph("138-0000-0000  |  demo_user@example.com")
+            doc.add_paragraph("{{EXPERIENCE_BLOCK}}")
+            doc.save(str(tpl_path))
+
+            new_tagline = "9年AI与互联网产品经验，专注多模态AIGC交互体验与用户增长"
+            payload = {**SAMPLE_PAYLOAD, "header_tagline": new_tagline}
+            inp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+            info = ar.assemble_docx(inp_path, tpl_path, out_path)
+            self.assertTrue(info["header_tagline_injected"])
+            self.assertEqual(info["header_tagline_updates"], 1)
+
+            res_doc = Document(str(out_path))
+            full_header = "\n".join(p.text for p in res_doc.paragraphs[:3])
+            self.assertIn("测试候选人", full_header)
+            self.assertIn(f"本科  |  {new_tagline}", full_header)
+            self.assertNotIn("与旧标签经验", full_header)
+            self.assertIn("138-0000-0000  |  demo_user@example.com", full_header)
+
+            # Also verify dual AlternateContent textbox replacement on real template if present
+            real_tpl = PROMPTS_DIR / "resume_template.docx"
+            if real_tpl.is_file():
+                real_out = root / "real_tagline_out.docx"
+                orig_name, orig_phone = ar.extract_candidate_identity(real_tpl)
+                real_info = ar.assemble_docx(inp_path, real_tpl, real_out)
+                self.assertTrue(real_info["header_tagline_injected"])
+                self.assertGreaterEqual(real_info["header_tagline_updates"], 2)
+
+                real_res_doc = Document(str(real_out))
+                p0_text = ar._paragraph_all_text(real_res_doc.element.body[0])
+                self.assertIn(new_tagline, p0_text)
+                self.assertNotIn("多年B端产品、Agent智能体", p0_text)
+                new_name, new_phone = ar.extract_candidate_identity(real_out)
+                self.assertEqual(new_name, orig_name)
+                self.assertEqual(new_phone, orig_phone)
+
 
 if __name__ == "__main__":
     unittest.main()

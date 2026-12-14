@@ -2,6 +2,8 @@ import { openMasterFolder, preloadMasterGreetings, saveAnnotationPatch } from ".
 import {
   MATCH_TEMPLATE_LABELS,
   MATCH_TIER_LABELS,
+  MODULE_SHORT_LABELS,
+  PERSONA_LABELS,
   priorityClassName,
   safeHttpUrl,
   splitTags,
@@ -513,16 +515,149 @@ export function renderModalMatchCardContent(container, row) {
 
   const tplScores = m.template_scores || {};
   const sub = m.sub_scores || {};
+  const fit = m.fit_scores || null;
+  const persona = m.persona || null;
+  const liveTplLabels = (state.masterGreetingsData && state.masterGreetingsData.template_labels) || MATCH_TEMPLATE_LABELS;
+
+  if (persona && persona.primary) {
+    const pBar = document.createElement("div");
+    pBar.className = "match-persona-bar";
+
+    const pLeft = document.createElement("div");
+    pLeft.className = "match-persona-chips";
+
+    const probs = persona.probs || {};
+    const p1 = persona.primary;
+    const p2 = persona.secondary;
+    const p1Pct = typeof probs[p1] === "number" ? `${Math.round(probs[p1] * 100)}%` : "";
+    const mainChip = document.createElement("span");
+    mainChip.className = `match-persona-pill is-persona-${p1}`;
+    if (persona.override) {
+      mainChip.textContent = `画像：${PERSONA_LABELS[p1] || p1}（人工锁定）`;
+    } else if (persona.mode === "hybrid" && p2) {
+      const p2Pct = typeof probs[p2] === "number" ? `${Math.round(probs[p2] * 100)}%` : "";
+      mainChip.textContent = `混合画像：${p1}+${p2}（${p1Pct}/${p2Pct}）`;
+    } else if (persona.mode === "generic") {
+      mainChip.textContent = `泛信号兜底：${PERSONA_LABELS[p1] || p1}`;
+    } else {
+      mainChip.textContent = `画像：${PERSONA_LABELS[p1] || p1}${p1Pct ? " · " + p1Pct : ""}`;
+    }
+    mainChip.title = `Stage 1 概率分布：A=${Math.round((probs.A || 0) * 100)}% / B=${Math.round((probs.B || 0) * 100)}% / C=${Math.round((probs.C || 0) * 100)}%`;
+    pLeft.appendChild(mainChip);
+
+    if (persona.b_subtype && (p1 === "B" || p2 === "B")) {
+      const bTag = document.createElement("span");
+      bTag.className = "match-module-pill";
+      bTag.textContent = persona.b_subtype === "vertical_deep" ? "B类·行业纵深" : "B类·通用SaaS";
+      pLeft.appendChild(bTag);
+    }
+
+    for (const mod of (persona.patchable_modules || [])) {
+      const mTag = document.createElement("span");
+      mTag.className = "match-module-pill is-patchable";
+      mTag.textContent = `可补模块：${MODULE_SHORT_LABELS[mod] || mod}`;
+      pLeft.appendChild(mTag);
+    }
+    for (const umod of (persona.unpatchable_modules || [])) {
+      const uTag = document.createElement("span");
+      uTag.className = "match-module-pill is-unpatchable";
+      uTag.textContent = `硬缺口：${MODULE_SHORT_LABELS[umod] || umod}`;
+      pLeft.appendChild(uTag);
+    }
+    if (Array.isArray(persona.evidence) && persona.evidence.length) {
+      const evSpan = document.createElement("span");
+      evSpan.className = "match-evidence-text";
+      evSpan.textContent = `依据：${persona.evidence.slice(0, 2).join(" / ")}`;
+      pLeft.appendChild(evSpan);
+    }
+    pBar.appendChild(pLeft);
+
+    if (row && row.annKey) {
+      const ann = getAnnotation(row.annKey);
+      const ctrlWrap = document.createElement("div");
+      ctrlWrap.className = "match-persona-controls";
+
+      const poSelect = document.createElement("select");
+      poSelect.className = "filter-select match-inline-select";
+      poSelect.title = "人工纠正该岗位的目标画像归属（用于校准逻辑回归与重路由）";
+      for (const [val, text] of [
+        ["", "画像：自动判定"],
+        ["A", "纠偏 → A·企业平台提效"],
+        ["B", "纠偏 → B·行业垂直落地"],
+        ["C", "纠偏 → C·C端与AIGC"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = text;
+        poSelect.appendChild(opt);
+      }
+      poSelect.value = ann.persona_override || "";
+      poSelect.addEventListener("change", async () => {
+        const nextPo = poSelect.value;
+        const ok = await saveAnnotationPatch(
+          row,
+          { persona_override: nextPo },
+          nextPo ? `已将岗位画像锁定为 ${nextPo}` : "已恢复自动画像判定"
+        );
+        if (ok && m.persona) {
+          m.persona.override = nextPo;
+          if (nextPo) {
+            m.persona.primary = nextPo;
+            m.persona.mode = "single";
+            const poToTpl = { A: "M1", B: "M2", C: "M3" };
+            if (m.route_tier !== "SKIP" && poToTpl[nextPo]) {
+              m.best_template = poToTpl[nextPo];
+              m.best_template_label = liveTplLabels[m.best_template] || m.best_template;
+              row.matchTemplate = m.best_template;
+            }
+          }
+          renderModalMatchCardContent(container, row);
+          syncModalTabsUI(row);
+        }
+      });
+
+      const atSelect = document.createElement("select");
+      atSelect.className = "filter-select match-inline-select";
+      atSelect.title = "记录实际投递所用母版或定制方式，用于统计各画像×母版的回复/约面率";
+      for (const [val, text] of [
+        ["", "实投简历：未记录"],
+        ["M1", "实投：M1 母版"],
+        ["M2", "实投：M2 母版"],
+        ["M3", "实投：M3 母版"],
+        ["PATCH", "实投：Patch 微调"],
+        ["FULL", "实投：全量定制"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = text;
+        atSelect.appendChild(opt);
+      }
+      atSelect.value = ann.applied_template || "";
+      atSelect.addEventListener("change", () => {
+        saveAnnotationPatch(
+          row,
+          { applied_template: atSelect.value },
+          atSelect.value ? `已记录实投方式：${atSelect.value}` : "已清空实投记录"
+        );
+      });
+
+      ctrlWrap.append(poSelect, atSelect);
+      pBar.appendChild(ctrlWrap);
+    }
+    card.appendChild(pBar);
+  }
+
   const tplGrid = document.createElement("div");
   tplGrid.className = "match-tpl-grid";
   for (const tid of ["M1", "M2", "M3"]) {
     const pill = document.createElement("button");
     pill.type = "button";
     const isBest = m.best_template === tid;
+    const lblText = liveTplLabels[tid] || tid;
     pill.className = `match-tpl-pill match-tpl-btn${isBest ? " is-best" : ""}`;
-    pill.title = `点击打开母版文件夹（${MATCH_TEMPLATE_LABELS[tid] || tid}）`;
+    pill.title = `点击打开母版文件夹（${lblText}）`;
     const nameSpan = document.createElement("span");
-    nameSpan.textContent = MATCH_TEMPLATE_LABELS[tid] || tid;
+    nameSpan.textContent = lblText;
     const valSpan = document.createElement("strong");
     valSpan.textContent = `${tplScores[tid] ?? "-"} 分`;
     pill.append(nameSpan, valSpan);
@@ -531,7 +666,11 @@ export function renderModalMatchCardContent(container, row) {
   }
   const dimPill = document.createElement("div");
   dimPill.className = "match-tpl-pill match-dim-pill";
-  dimPill.textContent = `维度：原型 ${sub.archetype ?? 0}/40 · 词覆盖 ${sub.keywords ?? 0}/30 · 行业 ${sub.domain ?? 0}/20 · 惩罚 ${sub.penalty ?? 0}`;
+  if (fit) {
+    dimPill.textContent = `维度：词覆盖 ${fit.F1_coverage ?? 0}/45 · 模块 ${fit.F2_modules ?? 0}/25 · 亲和 ${fit.F3_affinity ?? 0}/30 · 惩罚 ${fit.F4_penalty ?? 0}`;
+  } else {
+    dimPill.textContent = `维度：原型 ${sub.archetype ?? 0}/40 · 词覆盖 ${sub.keywords ?? 0}/30 · 行业 ${sub.domain ?? 0}/20 · 惩罚 ${sub.penalty ?? 0}`;
+  }
   tplGrid.appendChild(dimPill);
   card.appendChild(tplGrid);
 

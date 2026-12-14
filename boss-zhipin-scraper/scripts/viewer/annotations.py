@@ -10,12 +10,14 @@ from datetime import datetime
 
 from .constants import (
     ANNOTATIONS_FILENAME,
+    APPLIED_TEMPLATE_VALUES,
     DEFAULT_PRIORITY,
     DEFAULT_PROCESS_STATUS,
     DEFAULT_RESULT_DIR,
     MAX_BATCH_ANNOTATION_KEYS,
     MAX_NOTE_LENGTH,
     MAX_REFRESH_TARGETS,
+    PERSONA_OVERRIDE_VALUES,
     PRIORITY_VALUES,
     PROCESS_STATUS_VALUES,
     REFRESH_TARGETS_FILENAME,
@@ -52,6 +54,8 @@ def _normalize_annotation_item(raw):
             "priority": DEFAULT_PRIORITY,
             "status": DEFAULT_PROCESS_STATUS,
             "note": "",
+            "persona_override": "",
+            "applied_template": "",
             "updated_at": "",
         }
     starred = bool(raw.get("starred", False))
@@ -64,12 +68,18 @@ def _normalize_annotation_item(raw):
         note = ""
     if len(note) > MAX_NOTE_LENGTH:
         note = note[:MAX_NOTE_LENGTH]
+    raw_po = str(raw.get("persona_override") or "").strip().upper()
+    persona_override = raw_po if raw_po in PERSONA_OVERRIDE_VALUES else ""
+    raw_at = str(raw.get("applied_template") or "").strip().upper()
+    applied_template = raw_at if raw_at in APPLIED_TEMPLATE_VALUES else ""
     updated_at = str(raw.get("updated_at") or "")
     return {
         "starred": starred,
         "priority": priority,
         "status": status,
         "note": note,
+        "persona_override": persona_override,
+        "applied_template": applied_template,
         "updated_at": updated_at,
     }
 
@@ -80,6 +90,8 @@ def _is_default_annotation(item):
         and not item.get("priority")
         and item.get("status", DEFAULT_PROCESS_STATUS) == DEFAULT_PROCESS_STATUS
         and not item.get("note")
+        and not item.get("persona_override")
+        and not item.get("applied_template")
     )
 
 
@@ -183,8 +195,34 @@ def _extract_annotation_patch(payload):
         patch["note"] = note_val.strip()
         has_patch = True
 
+    if "persona_override" in payload:
+        raw_po = payload["persona_override"]
+        if raw_po is None:
+            po_val = ""
+        elif isinstance(raw_po, str):
+            po_val = raw_po.strip().upper()
+            if po_val not in PERSONA_OVERRIDE_VALUES:
+                raise ValueError("persona_override 必须是空或 A/B/C 之一")
+        else:
+            raise ValueError("persona_override 必须是空或 A/B/C 之一")
+        patch["persona_override"] = po_val
+        has_patch = True
+
+    if "applied_template" in payload:
+        raw_at = payload["applied_template"]
+        if raw_at is None:
+            at_val = ""
+        elif isinstance(raw_at, str):
+            at_val = raw_at.strip().upper()
+            if at_val not in APPLIED_TEMPLATE_VALUES:
+                raise ValueError(f"applied_template 必须是空或 {'/'.join(x for x in APPLIED_TEMPLATE_VALUES if x)} 之一")
+        else:
+            raise ValueError("applied_template 必须是字符串")
+        patch["applied_template"] = at_val
+        has_patch = True
+
     if not has_patch:
-        raise ValueError("至少需要提供 starred、priority、status 或 note 字段之一")
+        raise ValueError("至少需要提供 starred、priority、status、note、persona_override 或 applied_template 字段之一")
     return patch
 
 

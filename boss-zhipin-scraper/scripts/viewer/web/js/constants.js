@@ -31,16 +31,30 @@ export const SIGNAL_FLAG_LABELS = {
   LONG_HANGING: "长期挂岗≥30天",
   LOW_ACTIVE: "活跃度偏低",
 };
-export const PROCESS_STATUS_VALUES = ["待评估", "已打招呼待回复", "待投递", "已投递", "不考虑", "岗位已关闭"];
+export const PROCESS_STATUS_VALUES = ["待评估", "已打招呼待回复", "待投递", "已投递", "已回复沟通中", "已约面", "不考虑", "岗位已关闭"];
 export const DEFAULT_PROCESS_STATUS = "待评估";
 export const PRIORITY_VALUES = ["", "1", "2", "3"];
 export const DEFAULT_PRIORITY = "";
+export const PERSONA_OVERRIDE_VALUES = ["", "A", "B", "C"];
+export const APPLIED_TEMPLATE_VALUES = ["", "M1", "M2", "M3", "PATCH", "FULL"];
 export const DOMAIN_UNCLASSIFIED_LABEL = "未识别";
 export const MATCH_TEMPLATE_LABELS = {
-  M1: "M1·AI应用评测",
-  M2: "M2·B端中台管理",
-  M3: "M3·AI Native C端",
+  M1: "M1·企业AI平台与提效",
+  M2: "M2·行业垂直AI与SaaS",
+  M3: "M3·C端AI与AIGC增长",
   NONE: "无合适母版",
+};
+export const PERSONA_LABELS = {
+  A: "A·企业AI平台与提效",
+  B: "B·行业垂直AI落地",
+  C: "C·C端AI与AIGC增长",
+};
+export const MODULE_SHORT_LABELS = {
+  eval_metric: "评测闭环",
+  ai_coding: "AI Coding",
+  data_rag_depth: "深度RAG/数据",
+  pmo_team: "交付带教",
+  overseas_hard: "海外运营硬要求",
 };
 export const MATCH_TIER_LABELS = {
   DIRECT_SEND: "直投推荐",
@@ -148,16 +162,30 @@ export function annotationKeyForJob(job, detail, idx) {
 
 export function normalizeAnnotation(raw) {
   if (!raw || typeof raw !== "object") {
-    return { starred: false, priority: DEFAULT_PRIORITY, status: DEFAULT_PROCESS_STATUS, note: "", updated_at: "" };
+    return {
+      starred: false,
+      priority: DEFAULT_PRIORITY,
+      status: DEFAULT_PROCESS_STATUS,
+      note: "",
+      persona_override: "",
+      applied_template: "",
+      updated_at: "",
+    };
   }
   const status = PROCESS_STATUS_VALUES.includes(raw.status) ? raw.status : DEFAULT_PROCESS_STATUS;
   const rawPrio = raw.priority === undefined || raw.priority === null ? "" : String(raw.priority).trim();
   const priority = PRIORITY_VALUES.includes(rawPrio) ? rawPrio : DEFAULT_PRIORITY;
+  const rawPo = raw.persona_override === undefined || raw.persona_override === null ? "" : String(raw.persona_override).trim().toUpperCase();
+  const persona_override = PERSONA_OVERRIDE_VALUES.includes(rawPo) ? rawPo : "";
+  const rawAt = raw.applied_template === undefined || raw.applied_template === null ? "" : String(raw.applied_template).trim().toUpperCase();
+  const applied_template = APPLIED_TEMPLATE_VALUES.includes(rawAt) ? rawAt : "";
   return {
     starred: Boolean(raw.starred),
     priority,
     status,
     note: typeof raw.note === "string" ? raw.note : "",
+    persona_override,
+    applied_template,
     updated_at: String(raw.updated_at || ""),
   };
 }
@@ -172,7 +200,7 @@ export function priorityClassName(priority) {
 export function statusClassName(status) {
   if (status === "已打招呼待回复") return "status-greeted";
   if (status === "待投递") return "status-todo";
-  if (status === "已投递") return "status-applied";
+  if (status === "已投递" || status === "已回复沟通中" || status === "已约面") return "status-applied";
   if (status === "不考虑") return "status-ignored";
   if (status === "岗位已关闭") return "status-closed";
   return "status-pending";

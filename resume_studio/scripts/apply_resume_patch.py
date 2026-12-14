@@ -15,7 +15,8 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 ALLOWED_SECTIONS = ("work_experiences", "project_experiences")
-ALLOWED_OPS = ("replace_summary", "replace_bullet", "append_bullet", "delete_bullet")
+PROJECT_ENTRY_OPS = ("upsert_project", "delete_project")
+ALLOWED_OPS = ("replace_summary", "replace_bullet", "append_bullet", "delete_bullet", *PROJECT_ENTRY_OPS)
 
 
 def format_experience_markdown(data: dict[str, Any]) -> str:
@@ -79,6 +80,12 @@ def apply_patch_ops(
         patched["job_id"] = str(ops_payload["job_id"]).strip()
     if ops_payload.get("target_role"):
         patched["target_role"] = str(ops_payload["target_role"]).strip()
+    if ops_payload.get("header_tagline") is not None:
+        clean_ht = str(ops_payload["header_tagline"]).strip()
+        if clean_ht:
+            patched["header_tagline"] = clean_ht
+        else:
+            patched.pop("header_tagline", None)
     if ops_payload.get("highlight_override_reason") is not None:
         patched["highlight_override_reason"] = str(ops_payload["highlight_override_reason"]).strip()
 
@@ -93,19 +100,24 @@ def apply_patch_ops(
                 if sec == "work_experiences":
                     initial_work_non_empty[idx] = sum(1 for b in bullets if str(b or "").strip())
 
-    # Partition deletes separately so bullet indices apply stably to pre-delete positions
+    # Partition bullet deletes and project-level entry ops separately so indices apply deterministically
     non_delete_ops: list[dict[str, Any]] = []
     delete_ops: list[dict[str, Any]] = []
+    project_entry_ops: list[dict[str, Any]] = []
     for raw_op in ops:
         if not isinstance(raw_op, dict):
             raise ValueError("ops 中每个元素必须为对象")
         op_name = str(raw_op.get("op") or "").strip()
         if op_name not in ALLOWED_OPS:
             raise ValueError(f"不支持的 op: {op_name!r}（允许: {ALLOWED_OPS}）")
-        sec = str(raw_op.get("section") or "").strip()
+        sec = str(raw_op.get("section") or ("project_experiences" if op_name in PROJECT_ENTRY_OPS else "")).strip()
         if sec not in ALLOWED_SECTIONS:
             raise ValueError(f"不支持的 section: {sec!r}（严禁修改公司/头衔/教育等非经历区）")
-        if op_name == "delete_bullet":
+        if op_name in PROJECT_ENTRY_OPS:
+            if sec != "project_experiences":
+                raise ValueError(f"{op_name} 仅允许作用于 project_experiences（严禁整段增删 work_experiences）")
+            project_entry_ops.append({**raw_op, "section": sec})
+        elif op_name == "delete_bullet":
             delete_ops.append(raw_op)
         else:
             non_delete_ops.append(raw_op)
@@ -209,6 +221,88 @@ def apply_patch_ops(
             "before": str(old_text),
             "after": "",
         })
+
+    # Apply project-level whole-entry plug/unplug ops (upsert_project / delete_project)
+    for op in project_entry_ops:
+        op_name = str(op["op"]).strip()
+        proj_list = patched.setdefault("project_experiences", [])
+        if not isinstance(proj_list, list):
+            raise ValueError("底稿 project_experiences 不是列表")
+
+        if op_name == "delete_project":
+            target_name = str(op.get("name") or "").strip()
+            e_idx = op.get("entry_index")
+            del_idx: int | None = None
+            if target_name:
+                for idx_p, item_p in enumerate(proj_list):
+                    if isinstance(item_p, dict) and str(item_p.get("name") or "").strip() == target_name:
+                        del_idx = idx_p
+                        break
+                if del_idx is None:
+                    raise ValueError(f"delete_project 未找到名为 {target_name!r} 的项目经历")
+            elif isinstance(e_idx, int) and 0 <= e_idx < len(proj_list):
+                del_idx = e_idx
+            else:
+                raise ValueError("delete_project 需要提供有效的 name 或 entry_index")
+
+            removed_proj = proj_list.pop(del_idx)
+            for idx_b in range(len((removed_proj or {}).get("bullets") or [])):
+                touched_bullet_keys.add(("project_experiences", del_idx, idx_b))
+            changes.append({
+                "op": "delete_project",
+                "location": f"project_experiences[{del_idx}]",
+                "before": str((removed_proj or {}).get("name") or ""),
+                "after": "",
+            })
+
+        elif op_name == "upsert_project":
+            raw_entry = op.get("entry")
+            if not isinstance(raw_entry, dict):
+                raise ValueError("upsert_project 必须提供 entry 对象")
+            p_name = str(raw_entry.get("name") or "").strip()
+            if not p_name:
+                raise ValueError("upsert_project 的 entry.name 不能为空")
+            raw_bullets = raw_entry.get("bullets")
+            if not isinstance(raw_bullets, list) or not any(str(b or "").strip() for b in raw_bullets):
+                raise ValueError("upsert_project 的 entry.bullets 必须包含至少 1 条非空经历")
+            norm_entry = {
+                "name": p_name,
+                "role": str(raw_entry.get("role") or "").strip(),
+                "period": str(raw_entry.get("period") or "").strip(),
+                "summary": str(raw_entry.get("summary") or "").strip(),
+                "bullets": [str(b).strip() for b in raw_bullets if str(b or "").strip()],
+            }
+            existing_idx: int | None = None
+            for idx_p, item_p in enumerate(proj_list):
+                if isinstance(item_p, dict) and str(item_p.get("name") or "").strip() == p_name:
+                    existing_idx = idx_p
+                    break
+            if existing_idx is not None:
+                old_name = str(proj_list[existing_idx].get("name") or "")
+                old_b_cnt = len(proj_list[existing_idx].get("bullets") or [])
+                proj_list[existing_idx] = norm_entry
+                for idx_b in range(old_b_cnt):
+                    touched_bullet_keys.add(("project_experiences", existing_idx, idx_b))
+                changes.append({
+                    "op": "upsert_project",
+                    "location": f"project_experiences[{existing_idx}]",
+                    "before": old_name,
+                    "after": p_name,
+                })
+            else:
+                ins_idx = op.get("insert_index")
+                if isinstance(ins_idx, int) and 0 <= ins_idx <= len(proj_list):
+                    proj_list.insert(ins_idx, norm_entry)
+                    loc_idx = ins_idx
+                else:
+                    loc_idx = len(proj_list)
+                    proj_list.append(norm_entry)
+                changes.append({
+                    "op": "upsert_project",
+                    "location": f"project_experiences[{loc_idx}]",
+                    "before": "",
+                    "after": p_name,
+                })
 
     untouched_bullets = max(0, total_base_bullets - len(touched_bullet_keys))
     locked_ratio = round((untouched_bullets / total_base_bullets), 3) if total_base_bullets > 0 else 1.0

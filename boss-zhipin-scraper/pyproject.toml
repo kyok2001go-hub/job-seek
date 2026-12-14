@@ -36,4 +36,4 @@ build-backend = "hatchling.build"
 packages = ["scripts"]
 # 前端静态资源 web/ 与城市码表 data/city_codes.json 一并打进 wheel
 artifacts = ["scripts/viewer/web/**/*"]
-force-include = { "data/city_codes.json" = "data/city_codes.json" }
+force-include = { "data/city_codes.json" = "data/city_codes.json", "data/persona_weights.json" = "data/persona_weights.json" }

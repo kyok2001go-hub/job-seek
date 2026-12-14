@@ -25,7 +25,7 @@ from .constants import (
     _read_json_safe,
     resolve_safe_output_subdir,
 )
-from .matcher import TEMPLATE_IDS, TEMPLATE_LABELS
+from .matcher import PERSONA_LABELS, TEMPLATE_IDS, TEMPLATE_LABELS, TEMPLATE_TO_PERSONA
 
 
 def _extract_dir_date_int(dir_name):
@@ -497,6 +497,7 @@ def read_master_greetings(base_resumes_dir=DEFAULT_BASE_RESUMES_DIR):
     templates = []
     by_id = {}
     custom_greetings = {}
+    template_labels = {"NONE": TEMPLATE_LABELS.get("NONE", "无合适母版")}
     for tid in TEMPLATE_IDS:
         meta = masters_meta.get(tid) if isinstance(masters_meta.get(tid), dict) else {}
         raw_greeting = str(meta.get("greeting_path") or f"{tid}_greeting.txt").strip()
@@ -534,10 +535,20 @@ def read_master_greetings(base_resumes_dir=DEFAULT_BASE_RESUMES_DIR):
         c_updated = str(c_entry.get("updated_at") or "").strip()
         custom_greetings[tid] = c_text
 
+        persona_code = str(meta.get("persona") or TEMPLATE_TO_PERSONA.get(tid, "")).strip().upper()
+        short_lbl = str(meta.get("short_label") or TEMPLATE_LABELS.get(tid, tid)).strip()
+        manifest_lbl = str(meta.get("label") or short_lbl or TEMPLATE_LABELS.get(tid, tid)).strip()
+        header_tagline = str(meta.get("header_tagline") or "").strip()
+        template_labels[tid] = short_lbl
+
         rec = {
             "id": tid,
-            "label": TEMPLATE_LABELS.get(tid, tid),
-            "manifest_label": str(meta.get("label") or TEMPLATE_LABELS.get(tid, tid)),
+            "persona": persona_code,
+            "persona_label": PERSONA_LABELS.get(persona_code, ""),
+            "label": short_lbl,
+            "short_label": short_lbl,
+            "manifest_label": manifest_lbl,
+            "header_tagline": header_tagline,
             "filename": safe_filename,
             "exists": exists,
             "updated_at": updated_at,
@@ -556,6 +567,8 @@ def read_master_greetings(base_resumes_dir=DEFAULT_BASE_RESUMES_DIR):
         "base_dir_name": os.path.basename(resolved_base) if resolved_base else "",
         "templates": templates,
         "by_id": by_id,
+        "template_labels": template_labels,
+        "persona_labels": dict(PERSONA_LABELS),
         "custom_greetings": custom_greetings,
     }
 

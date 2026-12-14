@@ -119,6 +119,24 @@ export function renderStats() {
     const directCnt = state.filteredRows.filter(r => r.matchTier === "DIRECT_SEND").length;
     const patchCnt = state.filteredRows.filter(r => r.matchTier === "PATCH_REUSE").length;
     items.push(["直投 / 微调", `${directCnt} / ${patchCnt} 条`]);
+
+    const pCounts = { A: 0, B: 0, C: 0 };
+    for (const r of state.filteredRows) {
+      const pCode = r.match && r.match.persona && r.match.persona.primary;
+      if (pCode && pCounts[pCode] !== undefined) pCounts[pCode] += 1;
+    }
+    if (pCounts.A + pCounts.B + pCounts.C > 0) {
+      items.push(["画像 A/B/C", `${pCounts.A}/${pCounts.B}/${pCounts.C}`]);
+    }
+  }
+  // V3.2: 画像 × 母版 投递与回复转化闭环统计
+  const SENT_STATUSES = new Set(["已打招呼待回复", "已投递", "已回复沟通中", "已约面"]);
+  const POSITIVE_REPLY_STATUSES = new Set(["已回复沟通中", "已约面"]);
+  const sentRows = state.filteredRows.filter(r => SENT_STATUSES.has(getAnnotation(r.annKey).status));
+  const repliedRows = sentRows.filter(r => POSITIVE_REPLY_STATUSES.has(getAnnotation(r.annKey).status));
+  if (repliedRows.length > 0) {
+    const ratePct = Math.round((repliedRows.length / sentRows.length) * 100);
+    items.push(["回复转化", `${repliedRows.length}/${sentRows.length} (${ratePct}%)`]);
   }
   items.push(["已标星", `${starredCount} 条`]);
   if (greetedCount > 0) {

@@ -997,6 +997,79 @@ class AuditResumeTests(unittest.TestCase):
             self.assertGreater(rep_2150["metrics"]["total_chars"], 2100)
             self.assertIn("OVER_CHAR_BUDGET", {w["code"] for w in rep_2150["warnings"]})
 
+    def test_v321_anti_stuffing_prose_detectors_and_strict_prose_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_stuffed = _make_resume(
+                bullets_0=[
+                    "**AI 建课工作流**：针对建课耗时痛点，主导大模型（LLM）工作流（Workflow）与 Agent 编排及 Prompt 调优，交付 25 版本。",
+                    "**多模态学习套件**：面向资料查阅场景，规划落地 AIGC 智能文档对话、异步导图、AI 测验与知识闪卡、视频总结及 Markdown 笔记与多维搜索，服务 32 家租户。",
+                    "**培训平台搭建**：作为负责人搭建培训平台，支持多租户权限数据隔离并沉淀 100 门课程。",
+                    "**交付与质量治理**：推行敏捷拆解机制（100 门课程），上线 32 家租户（不含游客）且（40/25/15 防泄露切分）达标。",
+                ]
+            )
+            inp, facts, guard, _, _ = _write_base_files(root, resume_data=res_stuffed)
+
+            # 1) Default mode: reported as warnings (backward compatible exit_code == 0)
+            rep_default = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_default["passed"])
+            self.assertEqual(rep_default["exit_code"], 0)
+            warn_codes = {w["code"] for w in rep_default["warnings"]}
+            self.assertIn("BILINGUAL_BRACKET_STUFFING", warn_codes)
+            self.assertIn("CLAUSE_TECH_STACKING", warn_codes)
+            self.assertIn("FEATURE_LIST_OVERLOAD", warn_codes)
+            self.assertIn("OBSCURE_JARGON_WARNING", warn_codes)
+            self.assertEqual(rep_default["metrics"]["bilingual_bracket_count"], 1)
+            self.assertEqual(rep_default["metrics"]["clause_tech_stacking_count"], 1)
+            self.assertEqual(rep_default["metrics"]["feature_list_overload_count"], 1)
+            # Bullet[3] has legitimate business/metric brackets and MUST NOT trigger any prose warning
+            b3_locs = {w["location"] for w in rep_default["warnings"] if w["location"].endswith("bullets[3]")}
+            self.assertEqual(b3_locs, set())
+
+            # 2) --strict-prose mode: promotes stuffing warnings to hard_fails (exit_code == 2)
+            rep_strict = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                strict_prose=True,
+                strict_drilldown_only=True,
+            )
+            self.assertFalse(rep_strict["passed"])
+            self.assertEqual(rep_strict["exit_code"], 2)
+            hf_codes = {hf["code"] for hf in rep_strict["hard_fails"]}
+            self.assertTrue(
+                {"BILINGUAL_BRACKET_STUFFING", "CLAUSE_TECH_STACKING", "FEATURE_LIST_OVERLOAD", "OBSCURE_JARGON_WARNING"}.issubset(hf_codes)
+            )
+
+            # 3) Natural rewritten prose passes --strict-prose with 0 hard_fails & 0 prose warnings
+            res_natural = _make_resume(
+                bullets_0=[
+                    "**AI 建课与防幻觉出题工作流**：针对建课耗时与考题容错率低痛点，设计“参考课件限定范围 + 考点权重 Prompt 配置 + 人工审校”的大模型生成工作流，交付 25 版本。",
+                    "**知识库 RAG 问答与多模态学习**：面向资料查阅场景，主导落地知识库文档问答、长文档异步思维导图、视频字幕总结及测验闪卡等能力，打通“学、问、测、记”自主学习体验并服务 32 家租户。",
+                    "**企业培训平台搭建**：从 0 到 1 搭建培训 SaaS 平台，覆盖多租户权限与数据隔离并沉淀 100 门课程。",
+                    "**产研敏捷交付治理**：推行用户故事拆解机制，交付 40 版本零延期（不含游客，Bug<2%）。",
+                ]
+            )
+            inp_clean = root / "natural.json"
+            inp_clean.write_text(json.dumps(res_natural, ensure_ascii=False), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_clean = ar.main(
+                    [
+                        "--input", str(inp_clean),
+                        "--facts", str(facts),
+                        "--guardrails", str(guard),
+                        "--strict-prose",
+                        "--strict-drilldown-only",
+                        "--json-result",
+                    ]
+                )
+            self.assertEqual(rc_clean, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

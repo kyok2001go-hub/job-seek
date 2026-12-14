@@ -1,0 +1,116 @@
+{
+  "temperature": 2.2,
+  "generic_energy_threshold": 1.15,
+  "hybrid_margin_threshold": 0.15,
+  "softener_discount": 0.4,
+  "zone_weights": {
+    "title": 3.5,
+    "tags": 2.0,
+    "duty_opening": 2.2,
+    "duty_rest": 1.0,
+    "req_main": 0.8,
+    "bonus_text": 0.3
+  },
+  "zone_caps": {
+    "title": 2,
+    "tags": 3,
+    "duty_opening": 3,
+    "duty_rest": 3,
+    "req_main": 3,
+    "bonus_text": 2
+  },
+  "bias": {
+    "A": -0.0025,
+    "B": -0.0003,
+    "C": 0.0028
+  },
+  "feature_order": [
+    "f01_internal_user",
+    "f02_platform_mid",
+    "f03_internal_kpi",
+    "f04_solution_ka",
+    "f05_external_b2b",
+    "f06_vertical_biz",
+    "f07_industry_years",
+    "f08_toc_consumer",
+    "f09_multimodal_aigc",
+    "f10_toc_growth_kpi",
+    "f11_title_a",
+    "f12_title_b",
+    "f13_title_c"
+  ],
+  "weights": {
+    "A": {
+      "f01_internal_user": 2.4663,
+      "f02_platform_mid": 2.0508,
+      "f03_internal_kpi": 1.8523,
+      "f04_solution_ka": 1.0512,
+      "f05_external_b2b": 0.1401,
+      "f06_vertical_biz": -0.4443,
+      "f07_industry_years": -0.349,
+      "f08_toc_consumer": -1.4568,
+      "f09_multimodal_aigc": -0.4005,
+      "f10_toc_growth_kpi": -0.7996,
+      "f11_title_a": 1.7488,
+      "f12_title_b": -0.5028,
+      "f13_title_c": -0.8038
+    },
+    "B": {
+      "f01_internal_user": -0.6685,
+      "f02_platform_mid": 0.198,
+      "f03_internal_kpi": -0.1003,
+      "f04_solution_ka": 0.6992,
+      "f05_external_b2b": 1.8636,
+      "f06_vertical_biz": 2.2485,
+      "f07_industry_years": 2.599,
+      "f08_toc_consumer": -1.2041,
+      "f09_multimodal_aigc": -0.2016,
+      "f10_toc_growth_kpi": 0.1494,
+      "f11_title_a": -0.4488,
+      "f12_title_b": 1.7492,
+      "f13_title_c": -0.7523
+    },
+    "C": {
+      "f01_internal_user": -1.5478,
+      "f02_platform_mid": -0.6488,
+      "f03_internal_kpi": -0.8522,
+      "f04_solution_ka": -1.3006,
+      "f05_external_b2b": -1.2538,
+      "f06_vertical_biz": -0.8541,
+      "f07_industry_years": -0.6,
+      "f08_toc_consumer": 2.4609,
+      "f09_multimodal_aigc": 1.852,
+      "f10_toc_growth_kpi": 1.7502,
+      "f11_title_a": -0.8002,
+      "f12_title_b": -0.7464,
+      "f13_title_c": 1.8562
+    }
+  },
+  "schema_version": "v3.2-persona-weights",
+  "version": "V3.2",
+  "personas": [
+    "A",
+    "B",
+    "C"
+  ],
+  "persona_to_template": {
+    "A": "M1",
+    "B": "M2",
+    "C": "M3"
+  },
+  "template_to_persona": {
+    "M1": "A",
+    "M2": "B",
+    "M3": "C"
+  },
+  "persona_labels": {
+    "A": "A·企业AI平台与提效",
+    "B": "B·行业垂直AI落地",
+    "C": "C·C端AI与AIGC增长"
+  },
+  "calibration_meta": {
+    "sample_count": 62,
+    "l2_lambda": 1.2,
+    "final_loss": 0.127768
+  }
+}

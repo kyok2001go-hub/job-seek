@@ -14,7 +14,7 @@
 4. **口径丢失、脱敏泄露、必留雇主近两段硬保底与禁写污染（Metric Drift, Redaction, Timeline & Forbidden Leak）**：核查统计口径定语完整保留，雇主公司名与正式头衔严格一致于 `guardrails.md`，且**全部 5 家必留雇主均完整保留，其中最近两份工作（电巢、小鹅通）各自不少于 4 条非空工作经历、其余早期 3 家至少包含 1 条非空工作经历**；数字 token 回查、`Forbidden` 零泄露、必留雇主与近两段条数保底检查（`MISSING_REQUIRED_EMPLOYER` / `EMPTY_EMPLOYER_BULLETS` / `RECENT_EMPLOYER_TOO_FEW_BULLETS`）及 `guardrails.md` 脱敏客户名称零泄露（`REDACTED_NAME_LEAK`）同时交由 `audit_resume.py` 按代码级刚性复核。
 
 ### 反误伤保护铁律（V2.1 新增）
-- **严禁误杀合法行业术语**：审计时必须同步对照 `match_analysis.md` 中的 **`✅ Core Anchor` / `💬 Natural Echo` 清单**。只要候选人在 `work_facts.md` 中确有对应真实动作且未拔高数字/边界，**禁止将合法等价标准术语（如 `产品运营数据看板`、`Onboarding`、`用户生命周期运营`、`大模型（LLM）`、`Workflow`）降级改写回内部土话**；同时注意不必为了塞入 `Natural Echo` 而牺牲大白话清晰度。
+- **严禁误杀合法行业术语**：审计时必须同步对照 `match_analysis.md` 中的 **`✅ Core Anchor` / `💬 Natural Echo` 清单**。只要候选人在 `work_facts.md` 中确有对应真实动作且未拔高数字/边界，**禁止将合法等价标准术语（如 `产品运营数据看板`、`Onboarding`、`用户生命周期运营`、`大模型`、`Agent`、`工作流`）降级改写回内部土话**；同时严禁为塞入关键词而制造 `大模型（LLM）` 括号双写或技术词串糖葫芦。
 
 ### 左门禁三态动作裁决表
 | 审计结果 | 触发条件 | 执行动作 |
@@ -37,7 +37,9 @@
    - 联动 `audit_resume.py` 扫描：`ABSTRACT_PREFIX_DETECTED`（纯抽象概念冒号前缀）与 AI 自拟产生的 `MULTI_TOPIC_PACKING`（单条塞入 ≥ 3 个独立分句或并列专项）必须拆分为“一卡一事”。
 5. **检查项 ⑤（底稿骨架锁定、反双事拼盘与反生造晦涩词，V2.9.1/V2.9.2）**：
    - **底稿骨架锁定**：若选中的 `[A-1]..[G-n]` 卡片带有 `标准底稿`，核对终稿是否保留了 `≥ 70%–85%` 原文骨架与大白话语义，未擅自推倒重写，也未跨卡合并；
-   - **反双事拼盘 & 反生造词**：联动 `audit_resume.py` 的 `DUAL_TOPIC_PACKING`（分号拼接两件交付或 `A与B` 前缀+分号）与 `OBSCURE_JARGON_WARNING`（如 `参考源强约束`、`多营期串扰`、`贯穿…闭环`、`内容隔离复制架构`）全部消警或改回大白话。
+   - **反双事拼盘 & 反生造词**：联动 `audit_resume.py` 的 `DUAL_TOPIC_PACKING`（分号拼接两件交付或 `A与B` 前缀+分号）与 `OBSCURE_JARGON_WARNING`（如 `参考源强约束`、`多营期串扰`、`贯穿…闭环`、`内容隔离复制架构`、`AIGC智能文档对话`、`多租户权限数据隔离`）全部消警或改回大白话。
+6. **检查项 ⑥（去括号注音、反分句技术词堆砌与反功能报菜名，V3.2.1 新增）**：
+   - 联动 `audit_resume.py --strict-prose` 刚性阻断 `BILINGUAL_BRACKET_STUFFING`（如 `大模型（LLM）`、`工作流（Workflow）`、`从0到1（0-1）`）、`CLAUSE_TECH_STACKING`（单短句连词串联 ≥ 3 类技术术语作空心宾语）与 `FEATURE_LIST_OVERLOAD`（单分句连续枚举 ≥ 6 项功能名词报菜名）。
 
 - **告警分级裁决与局部锁定自愈闭环（V2.9.4）**：
   - `Hard Fail` 始终严格要求为 `0`（含 `MISSING_REQUIRED_EMPLOYER`、`EMPTY_EMPLOYER_BULLETS`、`RECENT_EMPLOYER_TOO_FEW_BULLETS` 时间线与近两段 ≥ 4 条硬拦截）；若任一条目判定 **`⚠️ 需重构`** 或命中 AI 自拟拼盘/抽象前缀/晦涩词告警，**锁定其余已通过条目原文不变**，优先查阅本卡 `对应内容概述`（L1.5）或 Step 2.5 已回源细节重写报错条目并输出 `changes` 摘要，重跑左门禁与 `audit_resume.py`；

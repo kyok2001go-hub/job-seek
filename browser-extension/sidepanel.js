@@ -2,10 +2,17 @@
 
 (() => {
   const TEMPLATE_SHORT_LABELS = {
-    M1: "M1·AI应用评测",
-    M2: "M2·B端中台管理",
-    M3: "M3·AI Native C端",
+    M1: "M1·企业AI平台与提效",
+    M2: "M2·行业垂直AI与SaaS",
+    M3: "M3·C端AI与AIGC增长",
     NONE: "无合适母版",
+  };
+  const MODULE_SHORT_LABELS = {
+    eval_metric: "评测闭环",
+    ai_coding: "AI Coding",
+    data_rag_depth: "深度RAG/数据",
+    pmo_team: "交付带教",
+    overseas_hard: "海外运营硬要求",
   };
 
   const SOURCE_LABELS = {
@@ -599,9 +606,10 @@
       if (tag.textContent) el.domainTags.appendChild(tag);
     }
 
+    const liveLabels = (result.greetings && result.greetings.template_labels) || TEMPLATE_SHORT_LABELS;
     const bestCode = String(m.best_template || "NONE").toUpperCase();
-    el.matchRecTpl.textContent = `推荐：${bestCode === "NONE" ? "无合适母版" : bestCode}`;
-    el.matchRecTpl.title = m.best_template_label || TEMPLATE_SHORT_LABELS[bestCode] || bestCode;
+    el.matchRecTpl.textContent = `推荐：${bestCode === "NONE" ? "无合适母版" : (liveLabels[bestCode] || bestCode)}`;
+    el.matchRecTpl.title = m.best_template_label || liveLabels[bestCode] || bestCode;
 
     const tier = m.route_tier || "PATCH_REUSE";
     el.matchTierBadge.className = `sp-tier-badge sp-tier-${tier}`;
@@ -633,7 +641,12 @@
     }
 
     const sub = m.sub_scores || {};
-    el.dimLine.textContent = `原型 ${sub.archetype ?? 0}/40 · 词覆盖 ${sub.keywords ?? 0}/30 · 行业 ${sub.domain ?? 0}/20 · 惩罚 ${sub.penalty ?? 0}`;
+    const fit = m.fit_scores || null;
+    if (fit) {
+      el.dimLine.textContent = `词覆盖 ${fit.F1_coverage ?? 0}/45 · 模块 ${fit.F2_modules ?? 0}/25 · 亲和 ${fit.F3_affinity ?? 0}/30 · 惩罚 ${fit.F4_penalty ?? 0}`;
+    } else {
+      el.dimLine.textContent = `原型 ${sub.archetype ?? 0}/40 · 词覆盖 ${sub.keywords ?? 0}/30 · 行业 ${sub.domain ?? 0}/20 · 惩罚 ${sub.penalty ?? 0}`;
+    }
 
     if (Array.isArray(m.hard_fails) && m.hard_fails.length) {
       el.hardFailBox.style.display = "block";
@@ -644,6 +657,23 @@
     }
 
     el.matchMetaLines.textContent = "";
+    const persona = m.persona || null;
+    if (persona && persona.primary) {
+      const pLine = document.createElement("div");
+      const probs = persona.probs || {};
+      const p1 = persona.primary;
+      const p2 = persona.secondary;
+      const p1Pct = typeof probs[p1] === "number" ? `${Math.round(probs[p1] * 100)}%` : "";
+      const modeText = persona.override
+        ? `${persona.primary_label || p1}（本地已人工锁定）`
+        : (persona.mode === "hybrid" && p2
+          ? `混合 ${p1}+${p2}（${p1Pct}/${Math.round((probs[p2] || 0) * 100)}%）`
+          : `${persona.primary_label || p1}${p1Pct ? " · " + p1Pct : ""}`);
+      const pMods = (persona.patchable_modules || []).map((x) => MODULE_SHORT_LABELS[x] || x);
+      const modSuffix = pMods.length ? ` ｜ 可插拔补齐：${pMods.join("、")}` : "";
+      pLine.textContent = `画像归属：${modeText}${modSuffix}`;
+      el.matchMetaLines.appendChild(pLine);
+    }
     const missList = Array.isArray(m.missing_keywords) ? m.missing_keywords : [];
     const fbList = Array.isArray(m.forbidden_hits) ? m.forbidden_hits : [];
 

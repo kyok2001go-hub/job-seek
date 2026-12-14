@@ -10,6 +10,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import apply_resume_patch  # noqa: E402
 import audit_resume  # noqa: E402
+import calibrate_persona  # noqa: E402
 import score_resume_match  # noqa: E402
 
 
@@ -323,6 +324,150 @@ class ScoreMatcherAndPatchTests(unittest.TestCase):
         self.assertIn("商业化", vm._extract_legal_terms("负责付费会员体系设计"))
         self.assertEqual(vm._extract_legal_terms("负责跨境电商独立站 Shopify 运营"), ["出海/海外"])
         self.assertIn("防幻觉安全", vm._extract_legal_terms("设计大模型防幻觉机制、内容安全与护栏策略"))
+        # V3.2.1 natural-language synonym unbinding
+        self.assertIn("AI交互体验", vm._extract_legal_terms("主导落地知识库文档问答，打通自主学习体验"))
+        self.assertIn("AIGC", vm._extract_legal_terms("落地视频字幕总结与上下文 AI 帮写"))
+        self.assertIn("多租户权限", vm._extract_legal_terms("支持企业多租户数据隔离"))
+        self.assertIn("评测体系", vm._extract_legal_terms("融入岗位能力模型与培养测评体系，搭建离线评测管线"))
+
+    def test_v32_project_upsert_delete_and_work_experience_protection(self):
+        base = {
+            "target_role": "B端产品经理",
+            "work_experiences": [
+                {"company": "公司一", "role": "PM", "period": "2022-2026", "summary": "", "bullets": ["W1", "W2", "W3", "W4"]},
+                {"company": "公司二", "role": "PM", "period": "2020-2022", "summary": "", "bullets": ["X1", "X2", "X3", "X4"]},
+            ],
+            "project_experiences": [],
+        }
+        # 1. Disallow upsert_project / delete_project on work_experiences
+        with self.assertRaises(ValueError):
+            apply_resume_patch.apply_patch_ops(
+                base,
+                {"ops": [{"op": "delete_project", "section": "work_experiences", "entry_index": 0}]},
+            )
+        with self.assertRaises(ValueError):
+            apply_resume_patch.apply_patch_ops(
+                base,
+                {
+                    "ops": [
+                        {
+                            "op": "upsert_project",
+                            "section": "work_experiences",
+                            "entry": {"name": "非法段", "bullets": ["B1"]},
+                        }
+                    ]
+                },
+            )
+
+        # 2. Upsert two projects + set header_tagline on an empty-project base
+        patched1, _ = apply_resume_patch.apply_patch_ops(
+            base,
+            {
+                "header_tagline": "9年AI与SaaS产品经验，深耕垂直业务流重构",
+                "ops": [
+                    {
+                        "op": "upsert_project",
+                        "entry": {
+                            "name": "开源评测项目Alpha",
+                            "role": "独立发起人",
+                            "period": "2026.08 - 2026.11",
+                            "summary": "离线评测闭环",
+                            "bullets": ["**科学评测管线**：搭建 55/30/15 防泄露切分与消融实验闭环。"],
+                        },
+                    },
+                    {
+                        "op": "upsert_project",
+                        "entry": {
+                            "name": "互动Web项目Beta",
+                            "role": "独立发起人",
+                            "period": "2026.07 - 2026.09",
+                            "bullets": ["**沉浸交互体验**：落地动态主题取色与短链分享。"],
+                        },
+                    },
+                ],
+            },
+        )
+        self.assertEqual(patched1["header_tagline"], "9年AI与SaaS产品经验，深耕垂直业务流重构")
+        self.assertEqual(len(patched1["project_experiences"]), 2)
+        self.assertEqual(patched1["project_experiences"][0]["name"], "开源评测项目Alpha")
+
+        # 3. Update existing project in-place by name & delete the second project by name
+        patched2, summary2 = apply_resume_patch.apply_patch_ops(
+            patched1,
+            {
+                "ops": [
+                    {
+                        "op": "upsert_project",
+                        "entry": {
+                            "name": "开源评测项目Alpha",
+                            "role": "产品负责人",
+                            "period": "2026.08 - 2026.11",
+                            "bullets": ["**升级版评测管线**：完成 91 个自动化测试与前向留出校准。"],
+                        },
+                    },
+                    {"op": "delete_project", "name": "互动Web项目Beta"},
+                ]
+            },
+        )
+        self.assertEqual(len(patched2["project_experiences"]), 1)
+        self.assertEqual(patched2["project_experiences"][0]["role"], "产品负责人")
+        self.assertIn("91 个自动化测试", patched2["project_experiences"][0]["bullets"][0])
+        self.assertEqual(summary2["changed_ops"], 2)
+
+    def test_v32_pure_stdlib_logreg_calibration_loocv_and_drift(self):
+        cfg = calibrate_persona.viewer_matcher.load_persona_weights()
+        synthetic_jds = []
+        # 6 clear Persona A samples, 6 Persona B samples, 6 Persona C samples (18 total -> LOOCV >= 85%)
+        for i in range(6):
+            synthetic_jds.append({
+                "job_id": f"a_{i}",
+                "title": "AI平台产品经理（内部研发效能中台）",
+                "company": f"大型集团A{i}",
+                "company_industry": "互联网",
+                "jd": "岗位职责：面向公司内部各业务线搭建公司级 AI 中台与智能体编排平台，推进 PLM 与内部流程自动化降本增效，提升采纳率与复用率。",
+                "label": "A",
+            })
+            synthetic_jds.append({
+                "job_id": f"b_{i}",
+                "title": "B端跨境电商SaaS AI产品经理",
+                "company": f"企服软件B{i}",
+                "company_industry": "企业服务",
+                "jd": "岗位职责：面向外部企业客户与跨境电商卖家设计多租户 ERP 与智能客服 SaaS 标准产品，优化客户续费率与商业化落地。\n任职要求：3年以上跨境电商行业经验。",
+                "label": "B",
+            })
+            synthetic_jds.append({
+                "job_id": f"c_{i}",
+                "title": "C端AI原生多模态产品经理",
+                "company": f"消费创意C{i}",
+                "company_industry": "社交网络与媒体",
+                "jd": "岗位职责：面向个人消费者与创作者打造消费级多模态 AIGC 视频生成与情感陪伴 App，提升 DAU、次留存率与会员订阅变现。",
+                "label": "C",
+            })
+
+        samples = [
+            calibrate_persona.build_feature_sample_from_record(rec, weights_cfg=cfg, explicit_label=rec["label"])
+            for rec in synthetic_jds
+        ]
+        loocv_res = calibrate_persona.evaluate_loocv(samples, cfg, l2_lambda=1.0)
+        self.assertEqual(loocv_res["total"], 18)
+        self.assertGreaterEqual(loocv_res["accuracy"], 0.90)
+        self.assertTrue(loocv_res["passed_dod"])
+        self.assertEqual(loocv_res["confusion_matrix"]["A"]["A"], 6)
+        self.assertEqual(loocv_res["confusion_matrix"]["B"]["B"], 6)
+        self.assertEqual(loocv_res["confusion_matrix"]["C"]["C"], 6)
+
+        drift_ok = calibrate_persona.check_distribution_drift(
+            {"A": 0.28, "B": 0.42, "C": 0.30},
+            {"A": 0.25, "B": 0.45, "C": 0.30},
+            threshold=0.15,
+        )
+        self.assertFalse(drift_ok["drifted"])
+        drift_bad = calibrate_persona.check_distribution_drift(
+            {"A": 0.28, "B": 0.42, "C": 0.30},
+            {"A": 0.05, "B": 0.75, "C": 0.20},
+            threshold=0.15,
+        )
+        self.assertTrue(drift_bad["drifted"])
 
 
 if __name__ == "__main__":

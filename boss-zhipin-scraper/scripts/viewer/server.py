@@ -284,14 +284,15 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/master-custom-greeting":
                 result = save_master_custom_greeting(self.base_resumes_dir, payload)
             elif parsed.path == "/api/score-adhoc":
+                local_status = lookup_local_job_status(self.result_dir, payload)
                 result = evaluate_adhoc_jd(
                     payload,
                     base_resumes_dir=self.base_resumes_dir,
                     outputs_dir=self.output_dir,
+                    annotation=local_status.get("annotation") if isinstance(local_status, dict) else None,
                 )
                 if payload.get("include_greetings", True):
                     result["greetings"] = read_master_greetings(self.base_resumes_dir)
-                local_status = lookup_local_job_status(self.result_dir, payload)
                 result["local_status"] = local_status
                 if payload.get("include_signal", True):
                     result["signal"] = evaluate_adhoc_signal(

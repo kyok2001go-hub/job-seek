@@ -347,6 +347,7 @@ def load_tailored_input(input_path: Path) -> dict[str, Any]:
         return {
             "job_id": str(data.get("job_id") or ""),
             "target_role": str(data.get("target_role") or ""),
+            "header_tagline": str(data.get("header_tagline") or "").strip(),
             "work_experiences": list(data.get("work_experiences") or []),
             "project_experiences": list(data.get("project_experiences") or []),
         }
@@ -708,6 +709,110 @@ def _inject_auto_region_mode(doc: Document, data: dict[str, Any]) -> str:
     return "auto_region"
 
 
+_HEADER_DEGREE_ONLY = frozenset({"本科", "硕士", "博士", "大专", "研究生", "男", "女"})
+_HEADER_CONTACT_RE = re.compile(r"(?:@|1\d{2}[-\s]?\d{4}[-\s]?\d{4}|\d{7,}|电话|手机|邮箱|微信)")
+
+
+def _replace_span_in_t_nodes(t_nodes: list[Any], span_start: int, span_end: int, replacement: str) -> bool:
+    """Replace character range [span_start, span_end) across fragmented <w:t> runs while preserving first run's rPr."""
+    pos = 0
+    placed = False
+    xml_space = "{http://www.w3.org/XML/1998/namespace}space"
+    for t_el in t_nodes:
+        txt = t_el.text or ""
+        n_start = pos
+        n_end = pos + len(txt)
+        pos = n_end
+        if n_end <= span_start or n_start >= span_end:
+            continue
+        pre = txt[: max(0, span_start - n_start)]
+        suf = txt[max(0, span_end - n_start) :]
+        if not placed:
+            new_val = pre + replacement + suf
+            placed = True
+        else:
+            new_val = pre + suf
+        t_el.text = new_val
+        if new_val.startswith(" ") or new_val.endswith(" "):
+            t_el.set(xml_space, "preserve")
+    return placed
+
+
+def _inject_header_tagline(doc: Document, header_tagline: str) -> int:
+    """Replace the header positioning tagline (right of '|') in body/tables and AlternateContent textboxes."""
+    clean_tagline = str(header_tagline or "").strip()
+    if not clean_tagline:
+        return 0
+
+    stop_markers = (
+        "工作经历",
+        "工作经验",
+        "教育经历",
+        "教育背景",
+        PLACEHOLDER_EXPERIENCE_BLOCK,
+        PLACEHOLDER_WORK,
+    )
+    candidate_ps: list[Any] = []
+    seen_ids: set[int] = set()
+
+    for p in _iter_all_paragraphs(doc.element.body):
+        full_txt = _paragraph_all_text(p)
+        if any(mk in full_txt for mk in stop_markers):
+            break
+        if id(p) not in seen_ids:
+            seen_ids.add(id(p))
+            candidate_ps.append(p)
+        for el in p.iter():
+            if _local_name(el.tag) == "txbxContent":
+                for sub_p in _iter_all_paragraphs(el):
+                    if id(sub_p) not in seen_ids:
+                        seen_ids.add(id(sub_p))
+                        candidate_ps.append(sub_p)
+
+    updated = 0
+    for p_el in candidate_ps:
+        t_nodes = [
+            t
+            for r in p_el.findall(qn("w:r"))
+            if not _is_drawing_run(r)
+            for t in r.findall(qn("w:t"))
+        ]
+        if not t_nodes:
+            continue
+        line = "".join((t.text or "") for t in t_nodes)
+        if "|" not in line and "｜" not in line:
+            continue
+
+        # Split line by pipe while recording exact character offsets
+        segments: list[tuple[str, int, int]] = []
+        seg_start = 0
+        for m in re.finditer(r"[|｜]", line):
+            segments.append((line[seg_start : m.start()], seg_start, m.start()))
+            seg_start = m.end()
+        segments.append((line[seg_start:], seg_start, len(line)))
+
+        target_span: tuple[int, int] | None = None
+        for seg_raw, s_lo, _s_hi in segments[1:]:
+            stripped = seg_raw.strip()
+            if not stripped:
+                continue
+            if stripped in _HEADER_DEGREE_ONLY or re.fullmatch(r"\d{1,2}岁", stripped):
+                continue
+            if _HEADER_CONTACT_RE.search(stripped):
+                continue
+            lead_ws = len(seg_raw) - len(seg_raw.lstrip())
+            inner_lo = s_lo + lead_ws
+            inner_hi = inner_lo + len(stripped)
+            target_span = (inner_lo, inner_hi)
+            break
+
+        if target_span is not None:
+            if _replace_span_in_t_nodes(t_nodes, target_span[0], target_span[1], clean_tagline):
+                updated += 1
+
+    return updated
+
+
 def assemble_docx(input_path: Path, template_path: Path, output_docx: Path) -> dict[str, Any]:
     """Load tailored experience data, inject into template_path, and save output_docx."""
     template_path = Path(template_path)
@@ -718,6 +823,7 @@ def assemble_docx(input_path: Path, template_path: Path, output_docx: Path) -> d
     data = load_tailored_input(input_path)
     doc = Document(str(template_path))
 
+    tagline_updates = _inject_header_tagline(doc, data.get("header_tagline", ""))
     matched, mode = _inject_placeholder_mode(doc, data)
     if not matched:
         mode = _inject_auto_region_mode(doc, data)
@@ -729,6 +835,8 @@ def assemble_docx(input_path: Path, template_path: Path, output_docx: Path) -> d
         "docx_path": str(output_docx.resolve()),
         "work_count": len(data.get("work_experiences") or []),
         "project_count": len(data.get("project_experiences") or []),
+        "header_tagline_injected": tagline_updates > 0,
+        "header_tagline_updates": tagline_updates,
     }
 
 

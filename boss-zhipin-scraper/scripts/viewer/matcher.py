@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Zero-token deterministic offline matching, hard-fail gating, and master/history base routing."""
+"""V3.2 Zero-token two-stage job persona classifier (A/B/C), scoped fit scorer (F1-F4), and master/history base router."""
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
@@ -13,14 +14,25 @@ from .constants import DEFAULT_OUTPUT_DIR, _read_json_safe
 from .domains import _NOISE_MASK_RE, _ascii_rx, evaluate_job_domain
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+_SCRAPER_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_WEIGHTS_PATH = _SCRAPER_ROOT / "data" / "persona_weights.json"
 DEFAULT_CAREER_BASE_DIR = _REPO_ROOT / "resume_studio" / "02_career_base"
 DEFAULT_BASE_RESUMES_DIR = DEFAULT_CAREER_BASE_DIR / "base_resumes"
 
+PERSONA_IDS = ("A", "B", "C")
 TEMPLATE_IDS = ("M1", "M2", "M3")
+PERSONA_TO_TEMPLATE = {"A": "M1", "B": "M2", "C": "M3"}
+TEMPLATE_TO_PERSONA = {"M1": "A", "M2": "B", "M3": "C"}
+
+PERSONA_LABELS = {
+    "A": "A·企业AI平台与提效",
+    "B": "B·行业垂直AI落地",
+    "C": "C·C端AI与AIGC增长",
+}
 TEMPLATE_LABELS = {
-    "M1": "M1·AI应用评测",
-    "M2": "M2·B端中台管理",
-    "M3": "M3·AI Native C端",
+    "M1": "M1·企业AI平台与提效",
+    "M2": "M2·行业垂直AI与SaaS",
+    "M3": "M3·C端AI与AIGC增长",
     "NONE": "无合适母版",
 }
 ROUTE_TIER_LABELS = {
@@ -31,10 +43,10 @@ ROUTE_TIER_LABELS = {
 }
 
 _DUTY_HEADER_RE = re.compile(
-    r"(?:岗位职责|工作职责|职责描述|工作内容|主要职责|你将负责)[:：]?"
+    r"(?:岗位职责|工作职责|职责描述|工作内容|主要职责|核心职责|你将负责|你会做什么)[:：]?"
 )
 _REQ_HEADER_RE = re.compile(
-    r"(?:任职要求|岗位要求|职位要求|任职资格|岗位资格|资格要求|你需要具备|我们希望你)[:：]?"
+    r"(?:任职要求|岗位要求|职位要求|任职资格|岗位资格|资格要求|你需要具备|我们希望你|能力要求)[:：]?"
 )
 _BONUS_HEADER_RE = re.compile(
     r"(?:加分项|优先条件|优先考虑|加分条件|有以下经验者优先|优先条件如下)[:：]?"
@@ -42,19 +54,19 @@ _BONUS_HEADER_RE = re.compile(
 _SOFTENER_RE = re.compile(r"(?:优先|加分|更佳|熟悉即可|了解即可|加分项|非必须|不限)")
 _TITLE_OR_TAG_SOFTENER_RE = re.compile(r"(?:优先|加分|更佳|非必须)")
 _PM_ROLE_ALLOW_RE = re.compile(
-    r"产品经理|产品专家|产品总监|产品负责人|产品策划|AI负责人|AI产品|产品架构|PM\b",
+    r"产品经理|产品专家|产品总监|产品负责人|产品策划|产品合伙人|解决方案经理|AI负责人|AI产品|产品架构|AI教练|PM\b",
     re.I,
 )
 _NON_PM_ROLE_RE = re.compile(
-    r"架构师|研发工程师|开发工程师|算法工程师|大模型工程师|前端|后端|全栈|测试工程师|QA|运维|SRE|"
-    r"设计师|UI|UX|交互设计|视觉设计|原画|美术|"
-    r"销售|商务|BD|售前|售后|客户成功|交付|Delivery|实施工程师|"
-    r"运营|增长运营|内容运营|HR|招聘|人力|财务|会计|法务|行政|采购|供应链专员",
+    r"架构师|研发工程师|开发工程师|算法工程师|大模型工程师|agent工程师|前端|后端|全栈|测试工程师|测评专员|QA|运维|SRE|"
+    r"技术专家|研究员|实习生|"
+    r"设计师|体验设计|UI|UX|交互设计|视觉设计|原画|美术|"
+    r"销售|商务|BD|售前工程师|售后工程师|客户成功|交付经理|Delivery|实施工程师|"
+    r"运营专员|增长运营|内容运营|HR|招聘|人力|财务|会计|法务|行政|采购|供应链专员",
     re.I,
 )
 
-# 6 hard-gap dimensions grounded in guardrails.md (zero false claims of missing skills)
-# Format: (code, label, zh_terms, ascii_terms)
+# 6 baseline hard-gap dimensions grounded in guardrails.md + 7th dynamic industry-years barrier
 _HARD_FAIL_RULES = (
     (
         "HARDWARE_EMBEDDED",
@@ -111,6 +123,28 @@ _HARD_FAIL_RULES = (
     ),
 )
 
+# Rule 7: Hard requirement of >=3 years in a non-home vertical domain (without OR-fallback to B2B/SaaS/AI)
+_FOREIGN_INDUSTRY_YEARS_RE = re.compile(
+    r"(?:[3-9]|1\d|[三四五六七八九十])\s*年(?:及)?以上[^，。；\n]{0,12}?"
+    r"(跨境电商|亚马逊|独立站|供应链|仓储物流|国际物流|清关|通关|关务|金融|证券|银行|保险|信贷|风控|财税|审计|"
+    r"法律|法务|知识产权|专利|医疗|医药|医院|临床|HR\s*SaaS|人力资源系统|政务|车联网|智能座舱|广告投放|买量)"
+    r"[^，。；\n]{0,12}?(?:经验|背景|经历)",
+    re.I,
+)
+_OR_HOME_DOMAIN_RE = re.compile(
+    r"(?:或|/|、)[^，。；\n]{0,10}?(?:B端|To\s*B|SaaS|企服|企业服务|AI产品|大模型|智能体|平台产品|互联网产品|教育)",
+    re.I,
+)
+
+# General industry-years feature for Stage 1 Persona B classification (includes general B2B/verticals)
+_ANY_VERTICAL_YEARS_RE = re.compile(
+    r"(?:\d+|[一二三四五六七八九十])\s*年(?:及)?以上[^，。；\n]{0,14}?"
+    r"(?:跨境|电商|亚马逊|供应链|仓储|物流|ERP|CRM|SCRM|金融|银行|保险|风控|财税|法律|法务|知识产权|医疗|医药|"
+    r"教育|教研|客服|呼叫中心|工单|人力资源|招聘|物业|地产|制造业|工业|硬件|行业)"
+    r"[^，。；\n]{0,12}?(?:经验|背景|经历)",
+    re.I,
+)
+
 _FORBIDDEN_VOCAB = (
     ("Python", (), ("Python",)),
     ("SQL", (), ("SQL",)),
@@ -130,20 +164,85 @@ _FORBIDDEN_VOCAB = (
     ("Spark", (), ("Spark",)),
 )
 
+
+_ASCII_WORD_RX = re.compile(r"[A-Za-z0-9]+")
+
+
+class _AsciiScanner:
+    """Fast C-skipping ASCII boundary matcher mathematically equivalent to (?<![A-Za-z0-9])TERM(?![A-Za-z0-9])."""
+
+    __slots__ = ("unigrams", "prefixes")
+
+    def __init__(self, groups: list[tuple[str, tuple[str, ...]]]):
+        self.unigrams: dict[str, list[str]] = {}
+        self.prefixes: dict[str, list[tuple[str, str]]] = {}
+        for key, asc_terms in groups:
+            for raw_t in asc_terms:
+                if not raw_t:
+                    continue
+                t_low = raw_t.lower()
+                words = _ASCII_WORD_RX.findall(t_low)
+                if not words:
+                    continue
+                if len(words) == 1 and words[0] == t_low:
+                    lst = self.unigrams.setdefault(t_low, [])
+                    if key not in lst:
+                        lst.append(key)
+                else:
+                    plst = self.prefixes.setdefault(words[0], [])
+                    if (t_low, key) not in plst:
+                        plst.append((t_low, key))
+
+    def scan(self, text: str):
+        """Yield (key, start, end, matched_raw) across text."""
+        if not text:
+            return
+        t_low = text.lower()
+        n = len(t_low)
+        unigrams = self.unigrams
+        prefixes = self.prefixes
+        for m in _ASCII_WORD_RX.finditer(t_low):
+            w = m.group(0)
+            s = m.start()
+            e = m.end()
+            u_keys = unigrams.get(w)
+            if u_keys:
+                raw_tok = text[s:e]
+                for k in u_keys:
+                    yield k, s, e, raw_tok
+            p_entries = prefixes.get(w)
+            if p_entries:
+                for term_low, k in p_entries:
+                    te = s + len(term_low)
+                    if te <= n and t_low.startswith(term_low, s):
+                        if te == n or not (t_low[te].isascii() and t_low[te].isalnum()):
+                            yield k, s, te, text[s:te]
+
+
 def _build_group_rx(groups):
-    """Compile multiple (key, asc_terms) pairs into one combined boundary regex."""
-    parts = []
-    group_map = {}
-    for idx, (key, asc) in enumerate(groups):
-        cleaned = [re.escape(t) for t in asc if t]
-        if cleaned:
-            gname = f"G{idx}"
-            group_map[gname] = key
-            parts.append(f"(?P<{gname}>{'|'.join(cleaned)})")
-    if not parts:
-        return None, group_map
-    rx = re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(parts)})(?![A-Za-z0-9])", re.IGNORECASE)
-    return rx, group_map
+    """Build fast _AsciiScanner pair (scanner, empty_map) keeping legacy 2-tuple signature."""
+    cleaned_groups = [(key, tuple(t for t in asc if t)) for key, asc in groups if asc]
+    if not cleaned_groups:
+        return None, {}
+    return _AsciiScanner(cleaned_groups), {}
+
+
+def _build_zh_lookup_rx(pairs: list[tuple[str, tuple[str, ...]]]) -> tuple[re.Pattern | None, dict[str, list[str]]]:
+    """Compile all Chinese literal phrases into a single C-level alternation regex + term->keys lookup."""
+    term_to_keys: dict[str, list[str]] = {}
+    for key, terms in pairs:
+        for raw_t in terms:
+            low = raw_t.strip().lower()
+            if not low:
+                continue
+            lst = term_to_keys.setdefault(low, [])
+            if key not in lst:
+                lst.append(key)
+    if not term_to_keys:
+        return None, term_to_keys
+    ordered = sorted(term_to_keys.keys(), key=len, reverse=True)
+    rx = re.compile("|".join(re.escape(t) for t in ordered))
+    return rx, term_to_keys
 
 
 _HARD_FAIL_ASCII_RX, _HARD_FAIL_GROUP_MAP = _build_group_rx(
@@ -152,100 +251,251 @@ _HARD_FAIL_ASCII_RX, _HARD_FAIL_GROUP_MAP = _build_group_rx(
 _FORBIDDEN_ASCII_RX, _FORBIDDEN_GROUP_MAP = _build_group_rx(
     [(label, asc) for label, _zh, asc in _FORBIDDEN_VOCAB if asc]
 )
-
-# 7 capability archetype dimensions (note: avoid noisy generic phrases like "跨团队协作")
-_ARCHETYPE_LEXICON = {
-    "Agent_RAG_Prompt": (
-        ("智能体", "工作流", "知识库", "大模型", "提示词", "知识图谱", "问答", "检索增强", "ai应用", "ai套件", "多智能体", "工具调用", "流程编排"),
-        ("Agent", "Workflow", "RAG", "Prompt", "LLM", "MCP", "Multi-Agent", "Function Calling"),
-    ),
-    "Eval_Metric": (
-        ("评测", "评估", "坏例", "消融", "回归测试", "评测集", "指标体系", "效果优化", "校准", "回放", "真值"),
-        ("Badcase", "Replay", "Eval", "MAE"),
-    ),
-    "B_SaaS_Arch": (
-        ("b端", "多租户", "权限", "中台", "中后台", "工作台", "架构解耦", "商业化", "企业级", "企业服务", "租户", "企服"),
-        ("SaaS", "ERP", "CRM", "SCRM", "B2B"),
-    ),
-    "PMO_TeamMgmt": (
-        ("带教", "团队管理", "初级产品", "项目管理", "版本治理", "交付管控", "研发协同", "统筹产研", "产品负责人"),
-        ("PMO",),
-    ),
-    "C_UX_Growth": (
-        ("c端", "用户增长", "留存", "转化", "交互体验", "消费级", "出海", "海外", "营销agent", "互动", "产品感"),
-        ("DAU", "ToC", "C2C", "CapCut", "Global"),
-    ),
-    "AIGC_Multimodal": (
-        ("多模态", "视频", "音频", "字幕", "生图", "文生图", "文生视频", "剪辑", "内容创作", "播客", "思维导图", "短剧"),
-        ("AIGC", "TTS", "ASR"),
-    ),
-    "Builder_Proto": (
-        ("全栈", "开源", "独立开发", "原型", "产品构想", "个人项目", "从0到1", "快速验证"),
-        ("Vibe Coding", "VibeCoding", "AI Coding", "AICoding", "AI Native", "Demo", "Cursor", "0-1"),
-    ),
-}
-
-_ARCH_ZH = {
-    dim: tuple(t.lower() for t in zh)
-    for dim, (zh, _asc) in _ARCHETYPE_LEXICON.items()
-}
-_ARCH_ASCII_RX, _ARCH_GROUP_MAP = _build_group_rx(
-    [(dim, asc) for dim, (_zh, asc) in _ARCHETYPE_LEXICON.items() if asc]
-)
 _HARD_FAIL_ZH_LIST = [
     (code, label, tuple(t.lower() for t in zh))
     for code, label, zh, _asc in _HARD_FAIL_RULES
 ]
+def _group_by_first_char(pairs: list[tuple[str, tuple[str, ...]]]) -> dict[str, list[tuple[str, str]]]:
+    """Index (term_lower, owner_key) by first character for O(1) character-set pruning."""
+    by_ch: dict[str, list[tuple[str, str]]] = {}
+    for key, terms in pairs:
+        for raw_t in terms:
+            low = raw_t.strip().lower()
+            if not low:
+                continue
+            lst = by_ch.setdefault(low[0], [])
+            if (low, key) not in lst:
+                lst.append((low, key))
+    return by_ch
+
+
+_HARD_FAIL_BY_CH = _group_by_first_char([(code, zh) for code, _lbl, zh, _asc in _HARD_FAIL_RULES if zh])
+_FORBIDDEN_BY_CH = _group_by_first_char([(label, zh) for label, zh, _asc in _FORBIDDEN_VOCAB if zh])
 _HARD_FAIL_LABEL_BY_CODE = {code: label for code, label, _zh, _asc in _HARD_FAIL_RULES}
 _FORBIDDEN_ZH_LIST = [
     (label, tuple(t.lower() for t in zh))
     for label, zh, _asc in _FORBIDDEN_VOCAB
 ]
 
-# Weights for the 3 Pareto master templates across the 7 dimensions
-_TEMPLATE_DIM_WEIGHTS = {
-    "M1": {
-        "Agent_RAG_Prompt": 1.35,
-        "Eval_Metric": 1.45,
-        "B_SaaS_Arch": 0.65,
-        "PMO_TeamMgmt": 0.35,
-        "C_UX_Growth": 0.25,
-        "AIGC_Multimodal": 0.45,
-        "Builder_Proto": 0.85,
-    },
-    "M2": {
-        "Agent_RAG_Prompt": 0.70,
-        "Eval_Metric": 0.30,
-        "B_SaaS_Arch": 1.45,
-        "PMO_TeamMgmt": 1.45,
-        "C_UX_Growth": 0.20,
-        "AIGC_Multimodal": 0.15,
-        "Builder_Proto": 0.25,
-    },
-    "M3": {
-        "Agent_RAG_Prompt": 0.75,
-        "Eval_Metric": 0.35,
-        "B_SaaS_Arch": 0.25,
-        "PMO_TeamMgmt": 0.20,
-        "C_UX_Growth": 1.45,
-        "AIGC_Multimodal": 1.40,
-        "Builder_Proto": 1.25,
-    },
+# ============================================================================
+# Stage 1: Pure JD-side Persona Feature Definitions (13 features -> A / B / C)
+# ============================================================================
+
+_PERSONA_FEATURE_SPECS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        "f01_internal_user",
+        "对内业务线/员工赋能",
+        (
+            "公司内部", "集团内部", "企业内部", "企业内系统", "内部业务", "内部团队", "内部员工",
+            "负责内部", "内部智能", "内部平台", "内部应用", "自研内部", "赋能集团", "集团业务",
+            "各业务线", "多条业务线", "跨业务线", "多业务线", "各业务单元", "业务单元", "业务单位",
+            "业务部门", "深入业务一线", "一线业务", "业务现场", "业务需求方", "现有业务系统",
+            "横向产品", "跨部门需求收敛", "组织赋能", "用户培训与赋能", "内部数字化", "员工提效",
+            "办公提效", "内部系统", "人工团队", "内部工具", "场景bp", "业务bp", "ai bp",
+        ),
+        ("AIBP",),
+    ),
+    (
+        "f02_platform_mid",
+        "AI平台/中台/工作流编排",
+        (
+            "ai中台", "ai 中台", "aigc中台", "数据中台", "知识中台", "业务中台", "能力中台", "技术中台",
+            "智能体平台", "大模型平台", "公共平台", "公共能力", "公共服务", "公司级", "集团级", "能力底座",
+            "平台化沉淀", "工作流平台", "中后台", "工具链", "低代码", "智能工作台", "业务助理",
+            "企业级智能体", "企业级ai平台", "内部ai应用平台",
+        ),
+        ("Agent平台", "Copilot", "LLMOps"),
+    ),
+    (
+        "f03_internal_kpi",
+        "研发运营人效/采纳复用指标",
+        (
+            "降本提效", "降本增效", "提效降本", "人效", "自动化覆盖率", "流程自动化", "复用率", "采纳率",
+            "渗透率", "研发效能", "智能产研", "研发协同", "研发流程自动化", "流程拆解", "业务验收",
+            "智能化升级", "智能化转型", "ai教练", "ai转型", "推广赋能",
+        ),
+        ("PLM", "ALM", "OA", "ITSM", "RPA", "PMO", "UAT", "DevOps", "AIOps"),
+    ),
+    (
+        "f04_solution_ka",
+        "企业解决方案/流程改造",
+        (
+            "赋能方案", "业务流程改造", "数字化转型", "需求收敛", "流程梳理", "流程重构",
+            "私有化", "政企",
+        ),
+        ("KA", "FDE"),
+    ),
+    (
+        "f05_external_b2b",
+        "外部企业/商家客户与SaaS商业化",
+        (
+            "企业客户", "b端客户", "外部客户", "客户价值", "客户需求", "售前", "商家", "卖家", "店铺",
+            "租户", "多租户", "企业服务", "企服", "b端产品", "b端场景", "g端", "买方", "品牌方", "代理商",
+            "采购决策", "询价", "结算", "权益管理", "销售追踪", "标准产品", "可配置能力", "客户续费",
+            "续费率", "分层定价", "客户访谈", "客户满意度", "商业化落地",
+        ),
+        ("SaaS", "B2B", "ARR", "ToB"),
+    ),
+    (
+        "f06_vertical_biz",
+        "垂直行业业务链路",
+        (
+            "跨境电商", "跨境", "独立站", "亚马逊", "刊登", "选品", "供应链", "仓储", "物控",
+            "物流", "履约", "逆向物流", "通关", "销售智能体", "销售线索", "智能客服", "客服机器人",
+            "在线机器人", "智能外呼", "工单管理", "工单系统", "售后", "金融领域", "金融投研", "智能投研",
+            "投研", "分析报告", "反欺诈", "风控", "财税", "保险", "合同审查", "法律检索", "合规", "文书处理",
+            "知识产权", "专利", "医疗", "医学", "临床", "营养师", "食养", "健康管理",
+            "在线教育", "教学平台", "教研", "题库", "训练营", "物业", "房产", "政务", "招聘系统",
+            "工业ai", "制造业", "机械臂", "具身智能", "机器人", "软硬件", "整机", "工程设计", "图纸",
+        ),
+        ("ERP", "CRM", "SCRM", "WMS", "TMS", "OMS", "HIS", "BOM", "K12", "CAD"),
+    ),
+    # f07_industry_years handled via _ANY_VERTICAL_YEARS_RE
+    (
+        "f08_toc_consumer",
+        "C端消费者/创作者/娱乐陪伴",
+        (
+            "c端", "to c", "消费级", "个人用户", "消费者", "内容创作者", "创作者", "大众用户", "年轻用户",
+            "海外用户", "全球用户", "玩家", "乐迷", "家长端", "社交媒体", "内容社区", "互动娱乐", "生成游戏",
+            "ai陪伴", "虚拟陪伴", "情感陪伴", "ai伴侣", "活人感", "角色扮演", "ai社交", "原生产品",
+            "ai原生",
+        ),
+        ("ToC", "C2C", "EVE"),
+    ),
+    (
+        "f09_multimodal_aigc",
+        "多模态AIGC生成/个人效率交互",
+        (
+            "多模态", "图像生成", "视频生成", "文生图", "文生视频", "图生视频", "视觉效果", "高审美",
+            "修图", "剪辑", "混剪", "批量成片", "数字人", "短剧", "音乐", "音频", "语音合成",
+            "播客", "短视频", "思维导图", "在线文档", "个人笔记", "信息组织", "沉浸", "视觉交互",
+        ),
+        ("AIGC", "TTS", "ASR", "CapCut", "Mapify"),
+    ),
+    (
+        "f10_toc_growth_kpi",
+        "用户增长/留存订阅/营销投放转化",
+        (
+            "用户增长", "应用增长", "日活", "月活", "留存率", "次留", "周留", "活跃度", "会员订阅",
+            "订阅变现", "付费转化率", "病毒传播", "社交裂变", "分享率", "完播率", "产品感",
+            "广告投放", "买量", "营销素材", "营销内容", "达人营销", "红人营销", "落地页",
+        ),
+        ("DAU", "MAU", "IAP", "IAA", "ARPU", "ARPPU", "LTV", "CTR", "CVR"),
+    ),
+)
+
+_TITLE_PERSONA_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "f11_title_a": (
+        ("中台", "ai平台", "智能体平台", "企业效率", "研发效能", "智能产研", "内部", "ai教练", "底座", "场景bp", "业务bp", "ai bp"),
+        ("PMO", "AIBP"),
+    ),
+    "f12_title_b": (
+        (
+            "b端", "企服", "跨境", "供应链", "物流", "客服", "金融", "投研", "法律", "知产", "知识产权",
+            "医疗", "医学", "教育", "物业", "工业", "硬件", "智能硬件", "机械臂", "具身智能", "行业", "履约",
+        ),
+        ("SaaS", "ERP", "CRM", "SCRM", "B2B", "ToB"),
+    ),
+    "f13_title_c": (
+        (
+            "c端", "to c", "消费级", "ai原生", "原生产品", "陪伴", "社交", "生成游戏", "游戏", "音乐", "视频",
+            "短剧", "全球化", "海外", "出海", "应用增长", "增长", "营销",
+        ),
+        ("ToC", "AIGC", "AI Native", "CapCut"),
+    ),
 }
 
-# Title / top-tag archetype anchors (prevent generic body words causing M2 ties on C-end Agent roles)
-_TITLE_ANCHORS = {
-    "M1": (("智能体", "知识库", "评测", "评估", "工作流", "大模型", "企业ai"), ("Agent", "RAG", "Eval", "LLM")),
-    "M2": (("b端", "中台", "中后台", "企服", "工作台", "商业化", "项目"), ("SaaS", "ERP", "CRM", "SCRM", "B2B", "PMO")),
-    "M3": (("c端", "出海", "海外", "消费级", "互动", "内容", "营销", "剪辑", "生图", "语音", "社区"), ("AIGC", "AI Native", "C端", "ToC", "TTS")),
+_FEAT_ZH_MAP: dict[str, tuple[str, ...]] = {
+    fid: tuple(t.lower() for t in zh)
+    for fid, _lbl, zh, _asc in _PERSONA_FEATURE_SPECS
 }
-_COMPILED_TITLE_ANCHORS = {
-    tpl: (tuple(t.lower() for t in zh), _ascii_rx(asc))
-    for tpl, (zh, asc) in _TITLE_ANCHORS.items()
+_FEAT_BY_CH = _group_by_first_char([(fid, zh) for fid, _lbl, zh, _asc in _PERSONA_FEATURE_SPECS if zh])
+_FEAT_LABEL_MAP: dict[str, str] = {
+    fid: lbl for fid, lbl, _zh, _asc in _PERSONA_FEATURE_SPECS
+}
+_FEAT_LABEL_MAP.update({
+    "f07_industry_years": "垂直行业年限要求",
+    "f11_title_a": "标题锚定平台/中台/提效",
+    "f12_title_b": "标题锚定B端/行业/SaaS",
+    "f13_title_c": "标题锚定C端/AIGC/增长",
+})
+_FEAT_ASCII_RX, _FEAT_ASCII_GROUP = _build_group_rx(
+    [(fid, asc) for fid, _lbl, _zh, asc in _PERSONA_FEATURE_SPECS if asc]
+)
+_COMPILED_TITLE_PERSONA_ZH = {
+    fid: tuple(t.lower() for t in zh)
+    for fid, (zh, _asc) in _TITLE_PERSONA_RULES.items()
+}
+_TITLE_PERSONA_ASCII_RX, _TITLE_PERSONA_GROUP = _build_group_rx(
+    [(fid, asc) for fid, (_zh, asc) in _TITLE_PERSONA_RULES.items() if asc]
+)
+
+# Cross-cutting modules (do NOT participate in Stage 1 A/B/C competition)
+_CROSS_MODULE_SPECS: tuple[tuple[str, str, bool, tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        "eval_metric",
+        "评测与Badcase闭环",
+        True,
+        ("评测体系", "评测集", "评估体系", "效果评估", "坏例", "badcase归因", "消融", "回归测试", "离线评测", "准确率校准"),
+        ("Badcase", "Eval", "Replay"),
+    ),
+    (
+        "ai_coding",
+        "AI Coding/快速原型",
+        True,
+        ("独立开发", "全栈原型", "开源项目", "快速原型验证", "手搓demo"),
+        ("AI Coding", "AICoding", "Vibe Coding", "VibeCoding", "Cursor", "Claude Code"),
+    ),
+    (
+        "data_rag_depth",
+        "复杂RAG/数据采集闭环",
+        True,
+        ("检索增强", "知识图谱", "文档解析", "切片策略", "重排", "数据闭环", "数据飞轮", "标注体系"),
+        ("RAG", "GraphRAG", "Rerank"),
+    ),
+    (
+        "pmo_team",
+        "团队带教/敏捷交付治理",
+        True,
+        ("团队带教", "带教", "指导初级", "团队管理", "版本治理", "敏捷交付", "交付管控"),
+        ("PMO",),
+    ),
+)
+
+_COMPILED_CROSS_MODULES_ZH: tuple[tuple[str, tuple[str, ...]], ...] = tuple(
+    (mid, tuple(t.lower() for t in m_zh))
+    for mid, _mlbl, _patchable, m_zh, _m_asc in _CROSS_MODULE_SPECS
+)
+_CROSS_MOD_ASCII_RX, _CROSS_MOD_GROUP = _build_group_rx(
+    [(mid, m_asc) for mid, _mlbl, _patchable, _m_zh, m_asc in _CROSS_MODULE_SPECS if m_asc]
+)
+
+# Hard unpatchable overseas operations / spoken work-language qualification demand
+_OVERSEAS_HARD_REQ_RE = re.compile(
+    r"(?:海外(?:市场|运营|增长|推广|商业化|本地化|用户运营|投放)(?:经验|经历|背景)|"
+    r"出海(?:产品|运营|增长|商业化|投放|本地化)(?:经验|经历|背景)|"
+    r"(?:欧美|北美|东南亚|日韩)市场[^，。；\n]{0,8}?(?:经验|背景)|"
+    r"英语(?:可作为工作语言|作为工作语言|口语流利|流利沟通|听说读写流利|母语水平)|"
+    r"英文(?:可作为工作语言|作为工作语言|口语流利|会议沟通))",
+    re.I,
+)
+
+# Module-to-focus_highlights card ID recommendations for gap_brief.json
+MODULE_CARD_HINTS: dict[str, tuple[str, ...]] = {
+    "eval_metric": ("F-3", "A-1c"),
+    "ai_coding": ("F-1", "G-1", "G-2"),
+    "data_rag_depth": ("A-1b", "F-2"),
+    "pmo_team": ("A-3", "B-6"),
+}
+PERSONA_CARD_HINTS: dict[str, tuple[str, ...]] = {
+    "A": ("A-1c", "A-1b", "B-2", "A-3", "B-6", "F-3"),
+    "B": ("A-2", "A-1b", "A-1c", "A-4", "B-1", "B-3", "F-1"),
+    "C": ("A-1b", "A-5", "B-1", "B-5", "G-1", "G-2", "F-1"),
 }
 
-# Legal skill vocabulary backed by candidate's career facts (~35 standard terms)
-# Each entry: (display_term, zh_terms, ascii_terms)
+# ============================================================================
+# Legal skill vocabulary backed by candidate's career facts (~34 standard terms)
+# ============================================================================
 _LEGAL_VOCAB = (
     ("Agent", ("智能体", "多智能体", "工具调用"), ("Agent", "Multi-Agent", "Function Calling")),
     ("Workflow", ("工作流", "流程编排"), ("Workflow",)),
@@ -254,19 +504,19 @@ _LEGAL_VOCAB = (
     ("大模型", ("大模型", "大语言模型"), ("LLM",)),
     ("知识库", ("知识库", "垂直知识库"), ()),
     ("知识图谱", ("知识图谱",), ()),
-    ("评测体系", ("评测", "模型评测", "效果评估", "评测集"), ("Eval",)),
+    ("评测体系", ("评测", "模型评测", "效果评估", "评测集", "测评体系", "离线评测"), ("Eval",)),
     ("Badcase分析", ("坏例", "badcase归因"), ("Badcase",)),
     ("消融验证", ("消融", "消融实验", "对比实验"), ()),
     ("多模态", ("多模态",), ()),
-    ("AIGC", ("图像生成", "文生图", "视频摘要", "内容生成"), ("AIGC",)),
+    ("AIGC", ("图像生成", "文生图", "视频摘要", "内容生成", "智能总结", "字幕总结", "ai帮写", "ai 帮写", "内容创作"), ("AIGC",)),
     ("音视频内容", ("音视频", "视频字幕", "音频", "视频"), ()),
-    ("AI交互体验", ("互动", "交互体验", "对话体验"), ()),
+    ("AI交互体验", ("互动", "交互体验", "对话体验", "文档对话", "文档问答", "多轮问答", "学习体验", "自主学习"), ()),
     ("AI Coding", ("全栈", "原型验证", "开源项目"), ("AI Coding", "AICoding", "Vibe Coding", "VibeCoding", "AI Native")),
     ("SaaS", ("多端saas", "企业服务", "企服"), ("SaaS",)),
     ("B端架构", ("b端", "系统架构", "架构解耦"), ("B2B",)),
     ("C端产品", ("c端", "消费级", "c端体验"), ("ToC",)),
     ("中台", ("中台", "中后台", "工作台"), ()),
-    ("多租户权限", ("多租户", "权限隔离", "权限管理", "rbac"), ()),
+    ("多租户权限", ("多租户", "权限隔离", "权限管理", "数据隔离", "租户隔离", "rbac"), ()),
     ("商业化", ("商业化", "分层定价", "付费转化", "会员定价", "会员体系"), ()),
     ("SCRM", (), ("SCRM", "CRM")),
     ("ERP", (), ("ERP",)),
@@ -289,9 +539,11 @@ _LEGAL_ZH_LIST = [
     for label, zh, _asc in _LEGAL_VOCAB
     if zh
 ]
+_LEGAL_BY_CH = _group_by_first_char([(label, zh) for label, zh, _asc in _LEGAL_VOCAB if zh])
 _LEGAL_ASCII_RX, _LEGAL_GROUP_MAP = _build_group_rx(
     [(label, asc) for label, _zh, asc in _LEGAL_VOCAB if asc]
 )
+_PATCHABLE_LEGAL_SET = frozenset(label for label, _zh, _asc in _LEGAL_VOCAB if label != "出海/海外")
 
 
 def _extract_legal_terms(text_raw: str) -> list[str]:
@@ -299,60 +551,159 @@ def _extract_legal_terms(text_raw: str) -> list[str]:
         return []
     text_lower = text_raw.lower()
     seen: set[str] = set()
-    for label, zh_terms in _LEGAL_ZH_LIST:
-        for term in zh_terms:
-            if term in text_lower:
-                seen.add(label)
-                break
+    for ch in set(text_lower):
+        entries = _LEGAL_BY_CH.get(ch)
+        if not entries:
+            continue
+        for term, lbl in entries:
+            if lbl not in seen and term in text_lower:
+                seen.add(lbl)
     if _LEGAL_ASCII_RX is not None:
-        for m in _LEGAL_ASCII_RX.finditer(text_raw):
-            label = _LEGAL_GROUP_MAP.get(m.lastgroup or "")
-            if label:
-                seen.add(label)
+        for label, _s, _e, _tok in _LEGAL_ASCII_RX.scan(text_raw):
+            seen.add(label)
     return [label for label, _zh, _asc in _LEGAL_VOCAB if label in seen]
 
-# Cold-start baseline keyword sets per master template (used when base_resumes/*.json not generated yet)
+
+# Cold-start baseline keyword sets per master template (M1<->A, M2<->B, M3<->C)
 _COLD_START_TEMPLATE_TERMS = {
     "M1": {
         "Agent", "Workflow", "RAG", "Prompt", "大模型", "知识库", "评测体系", "Badcase分析",
-        "消融验证", "多模态", "AIGC", "AI Coding", "SaaS", "B端架构", "多租户权限",
-        "商业化", "DAU增长", "0-1落地", "在线教育", "数据分析", "项目管理", "批量提效",
+        "消融验证", "多模态", "SaaS", "B端架构", "中台", "多租户权限", "0-1落地",
+        "在线教育", "数据分析", "项目管理", "团队带教", "灰度发布", "批量提效",
         "用户反馈闭环", "防泄露验证", "防幻觉安全",
     },
     "M2": {
-        "大模型", "Workflow", "知识库", "SaaS", "B端架构", "中台", "多租户权限",
-        "商业化", "SCRM", "DAU增长", "0-1落地", "在线教育", "数据分析",
-        "项目管理", "团队带教", "灰度发布", "批量提效", "用户反馈闭环", "AIGC",
+        "Agent", "Workflow", "RAG", "Prompt", "大模型", "知识库", "评测体系", "消融验证",
+        "SaaS", "B端架构", "中台", "多租户权限", "商业化", "DAU增长", "0-1落地",
+        "在线教育", "数据分析", "项目管理", "灰度发布", "批量提效", "用户反馈闭环",
+        "防泄露验证", "防幻觉安全",
     },
     "M3": {
-        "Agent", "Workflow", "Prompt", "大模型", "多模态", "AIGC", "音视频内容",
-        "AI交互体验", "AI Coding", "C端产品", "DAU增长", "0-1落地", "在线教育",
-        "用户反馈闭环", "评测体系", "消融验证", "防泄露验证", "出海/海外", "防幻觉安全",
+        "Agent", "Workflow", "RAG", "Prompt", "大模型", "知识库", "多模态", "AIGC",
+        "音视频内容", "AI交互体验", "AI Coding", "C端产品", "DAU增长", "0-1落地",
+        "在线教育", "数据分析", "灰度发布", "批量提效", "用户反馈闭环", "评测体系",
+        "消融验证", "防泄露验证", "防幻觉安全",
     },
 }
 
-_DOMAIN_AFFINITY = {
-    "在线教育": 20,
-    "Agent/AI平台": 19,
-    "CRM/企服/SaaS": 18,
-    "AIGC/多模态": 18,
-    "工业/制造/芯片": 15,
-    "广告/营销/增长": 14,
-    "社交/文娱/游戏": 13,
-    "电商/消费/零售": 13,
-    "跨境/出海": 13,
-    "ERP/供应链/物流": 12,
-    "语音/对话AI": 12,
-    "搜索/推荐/数据": 11,
-    "政务/安全/通信": 9,
-    "本地生活/文旅/服务": 9,
-    "金融/风控/财税": 8,
-    "房产/建筑/物业": 8,
-    "能源/化工/环保": 7,
-    "智能硬件/AIoT": 6,
-    "医疗/大健康": 6,
-    "汽车/智驾/出行": 5,
+_COLD_START_PRIMARY_TERMS = {
+    "M1": {
+        "Agent", "Workflow", "RAG", "Prompt", "大模型", "知识库", "中台", "B端架构",
+        "批量提效", "项目管理", "团队带教", "防幻觉安全", "评测体系",
+    },
+    "M2": {
+        "SaaS", "多租户权限", "B端架构", "商业化", "Agent", "Workflow", "RAG", "知识库",
+        "0-1落地", "在线教育", "防幻觉安全", "用户反馈闭环", "DAU增长",
+    },
+    "M3": {
+        "C端产品", "多模态", "AIGC", "音视频内容", "AI交互体验", "AI Coding", "DAU增长",
+        "0-1落地", "用户反馈闭环", "Agent", "Prompt",
+    },
 }
+
+_COLD_START_TEMPLATE_MODULES = {
+    "M1": {"eval_metric", "data_rag_depth", "pmo_team"},
+    "M2": {"eval_metric", "data_rag_depth", "pmo_team"},
+    "M3": {"ai_coding", "eval_metric"},
+}
+
+# Domain affinity lookup for Persona B vertical distance (0-30 scale)
+_B_VERTICAL_AFFINITY_30 = {
+    "在线教育": 30,
+    "CRM/企服/SaaS": 28,
+    "Agent/AI平台": 27,
+    "AIGC/多模态": 25,
+    "工业/制造/芯片": 23,
+    "语音/对话AI": 22,
+    "广告/营销/增长": 21,
+    "电商/消费/零售": 20,
+    "搜索/推荐/数据": 18,
+    "ERP/供应链/物流": 17,
+    "跨境/出海": 16,
+    "房产/建筑/物业": 16,
+    "社交/文娱/游戏": 16,
+    "本地生活/文旅/服务": 15,
+    "政务/安全/通信": 12,
+    "金融/风控/财税": 11,
+    "能源/化工/环保": 11,
+    "智能硬件/AIoT": 10,
+    "医疗/大健康": 8,
+    "汽车/智驾/出行": 8,
+}
+
+# ============================================================================
+# Persona weights loader with mtime cache (zero third-party dependency)
+# ============================================================================
+_DEFAULT_WEIGHTS_FALLBACK: dict[str, Any] = {
+    "temperature": 2.2,
+    "generic_energy_threshold": 1.15,
+    "hybrid_margin_threshold": 0.15,
+    "softener_discount": 0.4,
+    "zone_weights": {
+        "title": 3.5,
+        "tags": 2.0,
+        "duty_opening": 2.2,
+        "duty_rest": 1.0,
+        "req_main": 0.8,
+        "bonus_text": 0.3,
+    },
+    "zone_caps": {
+        "title": 2,
+        "tags": 3,
+        "duty_opening": 3,
+        "duty_rest": 3,
+        "req_main": 3,
+        "bonus_text": 2,
+    },
+    "bias": {"A": -0.0025, "B": -0.0003, "C": 0.0028},
+    "feature_order": [
+        "f01_internal_user", "f02_platform_mid", "f03_internal_kpi", "f04_solution_ka",
+        "f05_external_b2b", "f06_vertical_biz", "f07_industry_years", "f08_toc_consumer",
+        "f09_multimodal_aigc", "f10_toc_growth_kpi", "f11_title_a", "f12_title_b", "f13_title_c",
+    ],
+    "weights": {
+        "A": {
+            "f01_internal_user": 2.4663, "f02_platform_mid": 2.0508, "f03_internal_kpi": 1.8523,
+            "f04_solution_ka": 1.0512, "f05_external_b2b": 0.1401, "f06_vertical_biz": -0.4443,
+            "f07_industry_years": -0.3490, "f08_toc_consumer": -1.4568, "f09_multimodal_aigc": -0.4005,
+            "f10_toc_growth_kpi": -0.7996, "f11_title_a": 1.7488, "f12_title_b": -0.5028, "f13_title_c": -0.8038,
+        },
+        "B": {
+            "f01_internal_user": -0.6685, "f02_platform_mid": 0.1980, "f03_internal_kpi": -0.1003,
+            "f04_solution_ka": 0.6992, "f05_external_b2b": 1.8636, "f06_vertical_biz": 2.2485,
+            "f07_industry_years": 2.5990, "f08_toc_consumer": -1.2041, "f09_multimodal_aigc": -0.2016,
+            "f10_toc_growth_kpi": 0.1494, "f11_title_a": -0.4488, "f12_title_b": 1.7492, "f13_title_c": -0.7523,
+        },
+        "C": {
+            "f01_internal_user": -1.5478, "f02_platform_mid": -0.6488, "f03_internal_kpi": -0.8522,
+            "f04_solution_ka": -1.3006, "f05_external_b2b": -1.2538, "f06_vertical_biz": -0.8541,
+            "f07_industry_years": -0.6000, "f08_toc_consumer": 2.4609, "f09_multimodal_aigc": 1.8520,
+            "f10_toc_growth_kpi": 1.7502, "f11_title_a": -0.8002, "f12_title_b": -0.7464, "f13_title_c": 1.8562,
+        },
+    },
+}
+
+_WEIGHTS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def load_persona_weights(weights_path: str | Path | None = None) -> dict[str, Any]:
+    """Load persona weight matrix JSON with mtime caching, falling back to built-in W_0."""
+    target = Path(weights_path) if weights_path is not None else DEFAULT_WEIGHTS_PATH
+    key = str(target.resolve()) if target.exists() else ""
+    if key and target.is_file():
+        try:
+            mtime = target.stat().st_mtime
+            cached = _WEIGHTS_CACHE.get(key)
+            if cached and cached[0] == mtime:
+                return cached[1]
+            loaded = _read_json_safe(str(target))
+            if isinstance(loaded, dict) and isinstance(loaded.get("weights"), dict):
+                merged = {**_DEFAULT_WEIGHTS_FALLBACK, **loaded}
+                _WEIGHTS_CACHE[key] = (mtime, merged)
+                return merged
+        except (OSError, ValueError):
+            pass
+    return _DEFAULT_WEIGHTS_FALLBACK
 
 
 def _strip_prefix_and_noise(jd_text: str, skills_text: str) -> str:
@@ -370,7 +721,7 @@ def slice_jd_sections(job: dict[str, Any], detail: dict[str, Any] | None = None)
     j = job if isinstance(job, dict) else {}
     d = detail if isinstance(detail, dict) else {}
 
-    title = str(j.get("title") or "").strip()
+    title = str(j.get("title") or d.get("title") or "").strip()
     skills = str(j.get("skills") or "").strip()
     skill_tags = d.get("skill_tags") if isinstance(d.get("skill_tags"), list) else []
     tags_joined = " ".join(str(x or "").strip() for x in skill_tags if str(x or "").strip())
@@ -380,7 +731,8 @@ def slice_jd_sections(job: dict[str, Any], detail: dict[str, Any] | None = None)
     first_line = lines[0] if lines else ""
     top_tag_line = first_line if ("|" in first_line or "｜" in first_line) and len(first_line) <= 80 else ""
 
-    title_and_tags = " | ".join(p for p in (title, skills, tags_joined, top_tag_line) if p)
+    tags_only = " | ".join(p for p in (skills, tags_joined, top_tag_line) if p)
+    title_and_tags = " | ".join(p for p in (title, tags_only) if p)
 
     req_match = _REQ_HEADER_RE.search(raw_jd)
     if req_match:
@@ -392,7 +744,8 @@ def slice_jd_sections(job: dict[str, Any], detail: dict[str, Any] | None = None)
 
     duty_match = _DUTY_HEADER_RE.search(pre_req)
     duty_text = pre_req[duty_match.end():].strip() if duty_match else pre_req
-    duty_opening = duty_text[:240]
+    duty_opening = duty_text[:320]
+    duty_rest = duty_text[320:]
 
     bonus_match = _BONUS_HEADER_RE.search(post_req)
     if bonus_match:
@@ -404,65 +757,76 @@ def slice_jd_sections(job: dict[str, Any], detail: dict[str, Any] | None = None)
 
     return {
         "title": title,
+        "tags_only": tags_only,
         "title_and_tags": title_and_tags,
         "duty_text": duty_text,
         "duty_opening": duty_opening,
+        "duty_rest": duty_rest,
         "req_main": req_main,
         "bonus_text": bonus_text,
         "full_clean": raw_jd,
     }
 
 
-def _is_softened(text: str, start: int, end: int, rx: re.Pattern) -> bool:
-    ctx_lo = max(0, start - 8)
-    ctx_hi = min(len(text), end + 8)
+def _is_softened(text: str, start: int, end: int, rx: re.Pattern, window: int = 8) -> bool:
+    ctx_lo = max(0, start - window)
+    ctx_hi = min(len(text), end + window)
     return bool(rx.search(text[ctx_lo:ctx_hi]))
 
 
-def detect_hard_fails(sections: dict[str, str], job: dict[str, Any] | None = None, detail: dict[str, Any] | None = None) -> tuple[list[dict[str, str]], list[str]]:
-    """Detect full-position Hard Fails (title, duty_opening/duty, req_main) with 6-char softening."""
+def detect_hard_fails(
+    sections: dict[str, str],
+    job: dict[str, Any] | None = None,
+    detail: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Detect full-position Hard Fails (7 categories incl. foreign industry years) with softening."""
     hard_fails_by_code: dict[str, tuple[int, dict[str, str]]] = {}
     zones = (
         (0, "title", sections.get("title_and_tags", ""), _TITLE_OR_TAG_SOFTENER_RE),
         (1, "duty_opening", sections.get("duty_opening", ""), _TITLE_OR_TAG_SOFTENER_RE),
-        (2, "duty_text", sections.get("duty_text", ""), _SOFTENER_RE),
+        (2, "duty_text", sections.get("duty_rest", ""), _SOFTENER_RE),
         (3, "req_main", sections.get("req_main", ""), _SOFTENER_RE),
     )
+
+    all_core_low = "\n".join(z[2] for z in zones if z[2]).lower()
+    present_hf_pairs: list[tuple[str, str]] = []
+    for ch in set(all_core_low):
+        entries = _HARD_FAIL_BY_CH.get(ch)
+        if entries:
+            for term, code in entries:
+                if term in all_core_low:
+                    present_hf_pairs.append((term, code))
 
     for z_ord, zone_name, z_text, soft_rx in zones:
         if not z_text:
             continue
         z_lower = z_text.lower()
-        # 1. Chinese literals
-        for code, label, zh_terms in _HARD_FAIL_ZH_LIST:
+        zone_has_soft = bool(soft_rx.search(z_text))
+        for term, code in present_hf_pairs:
             if code in hard_fails_by_code:
                 continue
-            for term in zh_terms:
-                idx = z_lower.find(term)
-                while idx != -1:
-                    if not _is_softened(z_text, idx, idx + len(term), soft_rx):
-                        hard_fails_by_code[code] = (
-                            z_ord,
-                            {
-                                "code": code,
-                                "label": label,
-                                "zone": zone_name,
-                                "token": z_text[idx:idx + len(term)],
-                                "summary": f"{label}({z_text[idx:idx + len(term)]})",
-                            },
-                        )
-                        break
-                    idx = z_lower.find(term, idx + len(term))
-                if code in hard_fails_by_code:
+            idx = z_lower.find(term)
+            while idx != -1:
+                if not (zone_has_soft and _is_softened(z_text, idx, idx + len(term), soft_rx)):
+                    tok = z_text[idx: idx + len(term)]
+                    label = _HARD_FAIL_LABEL_BY_CODE[code]
+                    hard_fails_by_code[code] = (
+                        z_ord,
+                        {
+                            "code": code,
+                            "label": label,
+                            "zone": zone_name,
+                            "token": tok,
+                            "summary": f"{label}({tok})",
+                        },
+                    )
                     break
-        # 2. Combined ASCII boundary scan (1 pass per zone)
+                idx = z_lower.find(term, idx + len(term))
         if _HARD_FAIL_ASCII_RX is not None:
-            for m in _HARD_FAIL_ASCII_RX.finditer(z_text):
-                code = _HARD_FAIL_GROUP_MAP.get(m.lastgroup or "")
-                if not code or code in hard_fails_by_code:
+            for code, ms, me, tok in _HARD_FAIL_ASCII_RX.scan(z_text):
+                if code in hard_fails_by_code:
                     continue
-                if not _is_softened(z_text, m.start(), m.end(), soft_rx):
-                    tok = m.group(0)
+                if not (zone_has_soft and _is_softened(z_text, ms, me, soft_rx)):
                     label = _HARD_FAIL_LABEL_BY_CODE[code]
                     hard_fails_by_code[code] = (
                         z_ord,
@@ -475,38 +839,382 @@ def detect_hard_fails(sections: dict[str, str], job: dict[str, Any] | None = Non
                         },
                     )
 
-    hard_fails = [
-        hard_fails_by_code[code][1]
-        for code, _lbl, _zh in _HARD_FAIL_ZH_LIST
-        if code in hard_fails_by_code
-    ]
+    # Rule 7: Foreign vertical industry >= 3 years hard barrier in req_main or duty_text
+    for z_ord, z_name in ((3, "req_main"), (2, "duty_text")):
+        z_text = sections.get(z_name, "")
+        if not z_text or "年" not in z_text or "INDUSTRY_YEARS_BARRIER" in hard_fails_by_code:
+            continue
+        for m in _FOREIGN_INDUSTRY_YEARS_RE.finditer(z_text):
+            clause = m.group(0)
+            ctx_clause = z_text[max(0, m.start() - 6): min(len(z_text), m.end() + 14)]
+            if _SOFTENER_RE.search(ctx_clause) or _OR_HOME_DOMAIN_RE.search(ctx_clause):
+                continue
+            ind_tok = m.group(1)
+            hard_fails_by_code["INDUSTRY_YEARS_BARRIER"] = (
+                z_ord,
+                {
+                    "code": "INDUSTRY_YEARS_BARRIER",
+                    "label": "异质行业年限门槛",
+                    "zone": z_name,
+                    "token": clause[:22],
+                    "summary": f"异质行业年限门槛({ind_tok})",
+                },
+            )
+            break
 
-    # Detect non-softened Forbidden words in core sections (title + duty_text + req_main)
+    ordered_codes = [code for code, _lbl, _zh in _HARD_FAIL_ZH_LIST] + ["INDUSTRY_YEARS_BARRIER"]
+    hard_fails = [hard_fails_by_code[c][1] for c in ordered_codes if c in hard_fails_by_code]
+
     core_blob = "\n".join(
         p for p in (sections.get("title_and_tags", ""), sections.get("duty_text", ""), sections.get("req_main", "")) if p
     )
     core_lower = core_blob.lower()
+    core_has_soft = bool(core_blob and _SOFTENER_RE.search(core_blob))
     forbidden_seen: set[str] = set()
     for label, zh_terms in _FORBIDDEN_ZH_LIST:
         for term in zh_terms:
             idx = core_lower.find(term)
             while idx != -1:
-                if not _is_softened(core_blob, idx, idx + len(term), _SOFTENER_RE):
+                if not (core_has_soft and _is_softened(core_blob, idx, idx + len(term), _SOFTENER_RE)):
                     forbidden_seen.add(label)
                     break
                 idx = core_lower.find(term, idx + len(term))
             if label in forbidden_seen:
                 break
     if _FORBIDDEN_ASCII_RX is not None and core_blob:
-        for m in _FORBIDDEN_ASCII_RX.finditer(core_blob):
-            label = _FORBIDDEN_GROUP_MAP.get(m.lastgroup or "")
-            if label and label not in forbidden_seen:
-                if not _is_softened(core_blob, m.start(), m.end(), _SOFTENER_RE):
+        for label, ms, me, _tok in _FORBIDDEN_ASCII_RX.scan(core_blob):
+            if label not in forbidden_seen:
+                if not (core_has_soft and _is_softened(core_blob, ms, me, _SOFTENER_RE)):
                     forbidden_seen.add(label)
 
     forbidden_hits = [label for label, _zh, _asc in _FORBIDDEN_VOCAB if label in forbidden_seen]
     return hard_fails, forbidden_hits
 
+
+# ============================================================================
+# Stage 1 Classifier: Pure JD-side feature extraction & Softmax persona model
+# ============================================================================
+
+def _parse_company_scale_min(scale_raw: str) -> int:
+    s = str(scale_raw or "").strip()
+    if not s:
+        return 0
+    if "10000" in s:
+        return 10000
+    m = re.search(r"(\d+)\s*[-~]\s*(\d+)", s)
+    if m:
+        return int(m.group(1))
+    m_single = re.search(r"(\d+)", s)
+    return int(m_single.group(1)) if m_single else 0
+
+
+def extract_persona_features(
+    sections: dict[str, str],
+    weights_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extract 13 log-saturated Stage 1 scene features + cross-cutting module_needs."""
+    cfg = weights_cfg if isinstance(weights_cfg, dict) else load_persona_weights()
+    zw_map = cfg.get("zone_weights") or _DEFAULT_WEIGHTS_FALLBACK["zone_weights"]
+    cap_map = cfg.get("zone_caps") or _DEFAULT_WEIGHTS_FALLBACK["zone_caps"]
+    soft_disc = float(cfg.get("softener_discount", 0.4))
+    feat_order = cfg.get("feature_order") or _DEFAULT_WEIGHTS_FALLBACK["feature_order"]
+
+    zones = (
+        ("title", sections.get("title", ""), _TITLE_OR_TAG_SOFTENER_RE),
+        ("tags", sections.get("tags_only", ""), _TITLE_OR_TAG_SOFTENER_RE),
+        ("duty_opening", sections.get("duty_opening", ""), _SOFTENER_RE),
+        ("duty_rest", sections.get("duty_rest", ""), _SOFTENER_RE),
+        ("req_main", sections.get("req_main", ""), _SOFTENER_RE),
+        ("bonus_text", sections.get("bonus_text", ""), None),
+    )
+
+    weighted_sums: dict[str, float] = {fid: 0.0 for fid in feat_order}
+    sample_tokens: dict[str, str] = {}
+    opening_internal_hit = False
+    opening_external_hit = False
+
+    # Pre-filter active Chinese feature terms once against combined text
+    full_blob_low = "\n".join(z[1] for z in zones if z[1]).lower()
+    active_feat_terms: list[tuple[str, str]] = []
+    for ch in set(full_blob_low):
+        entries = _FEAT_BY_CH.get(ch)
+        if entries:
+            for term, fid in entries:
+                if term in full_blob_low:
+                    active_feat_terms.append((term, fid))
+
+    for z_name, z_text, soft_rx in zones:
+        if not z_text:
+            continue
+        zw = float(zw_map.get(z_name, 1.0))
+        zcap = float(cap_map.get(z_name, 3))
+        z_low = z_text.lower()
+        zone_has_soft = bool(soft_rx is not None and soft_rx.search(z_text))
+        local_hits: dict[str, float] = {}
+
+        # 1. Pre-filtered Chinese phrase hits
+        for term, fid in active_feat_terms:
+            cur_v = local_hits.get(fid, 0.0)
+            if cur_v >= zcap:
+                continue
+            pos = z_low.find(term)
+            if pos != -1:
+                is_soft = bool(zone_has_soft and _is_softened(z_text, pos, pos + len(term), soft_rx))
+                local_hits[fid] = cur_v + (soft_disc if is_soft else 1.0)
+                if fid not in sample_tokens:
+                    sample_tokens[fid] = z_text[pos: pos + len(term)]
+
+        # 2. Combined ASCII hits
+        if _FEAT_ASCII_RX is not None:
+            for fid, ms, me, tok in _FEAT_ASCII_RX.scan(z_text):
+                is_soft = bool(zone_has_soft and _is_softened(z_text, ms, me, soft_rx))
+                local_hits[fid] = local_hits.get(fid, 0.0) + (soft_disc if is_soft else 1.0)
+                if fid not in sample_tokens:
+                    sample_tokens[fid] = tok
+
+        # 3. f07_industry_years regex (fast-path guard on '年')
+        if "年" in z_text and z_name in ("req_main", "duty_opening", "duty_rest", "title"):
+            for m_yr in _ANY_VERTICAL_YEARS_RE.finditer(z_text):
+                is_soft = bool(zone_has_soft and _is_softened(z_text, m_yr.start(), m_yr.end(), soft_rx, window=10))
+                local_hits["f07_industry_years"] = local_hits.get("f07_industry_years", 0.0) + (soft_disc if is_soft else 1.2)
+                if "f07_industry_years" not in sample_tokens:
+                    sample_tokens["f07_industry_years"] = m_yr.group(0)[:18]
+
+        if z_name in ("title", "duty_opening"):
+            if local_hits.get("f01_internal_user", 0.0) >= 0.9:
+                opening_internal_hit = True
+            if local_hits.get("f05_external_b2b", 0.0) >= 0.9 or local_hits.get("f08_toc_consumer", 0.0) >= 0.9:
+                opening_external_hit = True
+
+        for fid, raw_cnt in local_hits.items():
+            if fid in weighted_sums:
+                weighted_sums[fid] += zw * min(zcap, raw_cnt)
+
+    internal_gate = bool(opening_internal_hit and not opening_external_hit)
+
+    # 4. Title explicit anchors (f11_title_a, f12_title_b, f13_title_c; add score, do not hard-lock)
+    title_raw = sections.get("title", "")
+    if title_raw:
+        t_low = title_raw.lower()
+        has_explicit_b_in_title = any(k in t_low for k in ("b端", "tob", "b2b", "saas", "企服"))
+        has_mid_in_title = any(k in t_low for k in ("中台", "内部", "智能体平台", "ai平台", "场景bp", "ai bp")) and not has_explicit_b_in_title
+        t_hit_map: dict[str, int] = {}
+        for fid, zh_t in _COMPILED_TITLE_PERSONA_ZH.items():
+            if fid == "f12_title_b" and has_mid_in_title:
+                continue
+            for t in zh_t:
+                if t in t_low:
+                    t_hit_map[fid] = t_hit_map.get(fid, 0) + 1
+                    if fid not in sample_tokens:
+                        sample_tokens[fid] = t
+        if _TITLE_PERSONA_ASCII_RX is not None:
+            for fid, _ms, _me, tok in _TITLE_PERSONA_ASCII_RX.scan(title_raw):
+                if fid == "f12_title_b" and has_mid_in_title:
+                    continue
+                t_hit_map[fid] = t_hit_map.get(fid, 0) + 1
+                if fid not in sample_tokens:
+                    sample_tokens[fid] = tok
+        for fid, thits in t_hit_map.items():
+            if thits > 0 and fid in weighted_sums:
+                mult = 0.25 if (internal_gate and fid in ("f12_title_b", "f13_title_c")) else 1.0
+                weighted_sums[fid] += mult * float(zw_map.get("title", 3.5)) * min(2.0, float(thits))
+
+    features: dict[str, float] = {
+        fid: round(math.log(1.0 + max(0.0, val)), 4)
+        for fid, val in weighted_sums.items()
+    }
+    total_energy = round(sum(features.values()), 4)
+
+    # Cross-cutting modules (scanned across title + duty + req_main without bonus noise)
+    core_text = "\n".join(
+        p for p in (sections.get("title_and_tags", ""), sections.get("duty_text", ""), sections.get("req_main", "")) if p
+    )
+    core_low = core_text.lower()
+    core_has_soft = bool(core_text and _SOFTENER_RE.search(core_text))
+    mod_seen: set[str] = set()
+    for mid, m_zh_low in _COMPILED_CROSS_MODULES_ZH:
+        for term in m_zh_low:
+            idx = core_low.find(term)
+            if idx != -1 and not (core_has_soft and _is_softened(core_text, idx, idx + len(term), _SOFTENER_RE)):
+                mod_seen.add(mid)
+                break
+    if _CROSS_MOD_ASCII_RX is not None and core_text:
+        for mid, ms, me, _tok in _CROSS_MOD_ASCII_RX.scan(core_text):
+            if mid not in mod_seen:
+                if not (core_has_soft and _is_softened(core_text, ms, me, _SOFTENER_RE)):
+                    mod_seen.add(mid)
+    module_needs: list[str] = [mid for mid, _zh in _COMPILED_CROSS_MODULES_ZH if mid in mod_seen]
+
+    # Unpatchable hard overseas qualification check (fast-path substring guard)
+    overseas_hard = False
+    if any(k in core_low for k in ("海外", "出海", "欧美", "北美", "东南亚", "日韩", "英语", "英文")):
+        for m_ov in _OVERSEAS_HARD_REQ_RE.finditer(core_text):
+            if not _is_softened(core_text, m_ov.start(), m_ov.end(), _SOFTENER_RE, window=10):
+                overseas_hard = True
+                break
+    if overseas_hard:
+        module_needs.append("overseas_hard")
+
+    b_subtype = (
+        "vertical_deep"
+        if (features.get("f07_industry_years", 0.0) > 0.1 or features.get("f06_vertical_biz", 0.0) >= 1.35)
+        else "general_saas"
+    )
+
+    return {
+        "features": features,
+        "sample_tokens": sample_tokens,
+        "internal_gate": internal_gate,
+        "total_energy": total_energy,
+        "module_needs": module_needs,
+        "overseas_hard": overseas_hard,
+        "b_subtype": b_subtype,
+    }
+
+
+def _compute_industry_prior(
+    industry_raw: str,
+    domain_tags: list[str],
+    internal_gate: bool,
+) -> dict[str, float]:
+    """Compute boundary/industry prior (internal boundary gate supersedes external industry prior)."""
+    if internal_gate:
+        return {"A": 0.95, "B": 0.0, "C": 0.0}
+    ind = str(industry_raw or "").strip()
+    dom_set = set(domain_tags or [])
+    prior = {"A": 0.0, "B": 0.0, "C": 0.0}
+
+    if any(k in ind for k in ("社交", "游戏", "音乐", "影视", "广播", "文娱", "动漫")) or ("社交/文娱/游戏" in dom_set):
+        prior["C"] += 0.35
+    elif (
+        any(k in ind for k in (
+            "企业服务", "金融", "医疗", "物流", "快递", "教育", "培训", "物业", "智能硬件",
+            "消费电子", "专用设备", "电子商务", "检测", "储能", "能源", "制造", "工业", "半导体", "芯片", "汽车",
+        ))
+        or bool(dom_set & {
+            "CRM/企服/SaaS", "ERP/供应链/物流", "金融/风控/财税", "医疗/大健康", "在线教育",
+            "房产/建筑/物业", "跨境/出海", "智能硬件/AIoT", "能源/化工/环保", "工业/制造/芯片", "汽车/智驾/出行",
+        })
+    ):
+        prior["B"] += 0.35
+    return prior
+
+
+def _resolve_generic_fallback_persona(job: dict[str, Any], domain_tags: list[str]) -> str:
+    """Route low-signal generic PM JDs using company industry + company scale."""
+    ind = str(job.get("company_industry") or "").strip()
+    scale_min = _parse_company_scale_min(str(job.get("company_scale") or ""))
+    dom_set = set(domain_tags or [])
+    if any(k in ind for k in ("社交", "游戏", "音乐", "影视", "文娱")) or ("社交/文娱/游戏" in dom_set):
+        return "C"
+    if scale_min >= 500 and any(k in ind for k in ("互联网", "软件", "通信", "人工智能", "")):
+        return "A"
+    return "B"
+
+
+def classify_job_persona(
+    job: dict[str, Any],
+    detail: dict[str, Any] | None = None,
+    *,
+    domain_info: dict[str, Any] | None = None,
+    sections: dict[str, str] | None = None,
+    annotation: dict[str, Any] | None = None,
+    weights_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Stage 1 pure JD-side persona classifier returning A/B/C probabilities, mode, modules, and evidence."""
+    j = job if isinstance(job, dict) else {}
+    d = detail if isinstance(detail, dict) else {}
+    cfg = weights_cfg if isinstance(weights_cfg, dict) else load_persona_weights()
+    sec = sections if isinstance(sections, dict) else slice_jd_sections(j, d)
+    dom = domain_info if isinstance(domain_info, dict) else evaluate_job_domain(j, d)
+    domain_tags = list(dom.get("tags") or [])
+
+    extracted = extract_persona_features(sec, weights_cfg=cfg)
+    feats = extracted["features"]
+    total_energy = extracted["total_energy"]
+    internal_gate = extracted["internal_gate"]
+
+    gen_thresh = float(cfg.get("generic_energy_threshold", 1.15))
+    hyb_margin = float(cfg.get("hybrid_margin_threshold", 0.15))
+    tau = max(0.2, float(cfg.get("temperature", 2.2)))
+    weights = cfg.get("weights") or _DEFAULT_WEIGHTS_FALLBACK["weights"]
+    bias = cfg.get("bias") or _DEFAULT_WEIGHTS_FALLBACK["bias"]
+
+    prior = _compute_industry_prior(str(j.get("company_industry") or ""), domain_tags, internal_gate)
+    logits: dict[str, float] = {}
+    for p in PERSONA_IDS:
+        w_p = weights.get(p) or {}
+        z = float(bias.get(p, 0.0)) + prior.get(p, 0.0)
+        for fid, fval in feats.items():
+            if fval > 0:
+                z += float(w_p.get(fid, 0.0)) * fval
+        logits[p] = round(z, 4)
+
+    max_z = max(logits.values())
+    exps = {p: math.exp((logits[p] - max_z) / tau) for p in PERSONA_IDS}
+    sum_exp = sum(exps.values()) or 1.0
+    probs = {p: round(exps[p] / sum_exp, 4) for p in PERSONA_IDS}
+
+    ranked = sorted(PERSONA_IDS, key=lambda p: (probs[p], logits[p]), reverse=True)
+    k1, k2 = ranked[0], ranked[1]
+    margin = round(probs[k1] - probs[k2], 4)
+
+    if total_energy < gen_thresh:
+        mode = "generic"
+        k1 = _resolve_generic_fallback_persona(j, domain_tags)
+        k2 = next(p for p in ranked if p != k1)
+    elif margin >= hyb_margin:
+        mode = "single"
+    else:
+        mode = "hybrid"
+
+    raw_override = str((annotation or {}).get("persona_override") or "").strip().upper()
+    override = raw_override if raw_override in PERSONA_IDS else ""
+    if override:
+        k1 = override
+        if k2 == k1:
+            k2 = next(p for p in ranked if p != k1)
+        mode = "single"
+
+    # Build top-3 human-readable evidence tags for winning persona k1
+    w_win = weights.get(k1) or {}
+    contribs: list[tuple[float, str]] = []
+    for fid, fval in feats.items():
+        c = float(w_win.get(fid, 0.0)) * fval
+        if c > 0.15:
+            tok = extracted["sample_tokens"].get(fid, "")
+            lbl = _FEAT_LABEL_MAP.get(fid, fid)
+            contribs.append((c, f"{lbl}({tok})" if tok else lbl))
+    contribs.sort(key=lambda x: x[0], reverse=True)
+    evidence = [item[1] for item in contribs[:3]]
+    if internal_gate and not any("对内" in e for e in evidence):
+        evidence.insert(0, "对内边界优先门控")
+
+    industry_subtag = str(dom.get("primary") or (domain_tags[0] if domain_tags else "") or "")
+
+    return {
+        "primary": k1,
+        "secondary": k2 if mode == "hybrid" else "",
+        "runner_up": k2,
+        "mode": mode,
+        "probs": {p: round(probs[p], 3) for p in PERSONA_IDS},
+        "logits": logits,
+        "margin": round(margin, 3),
+        "confidence_energy": round(total_energy, 3),
+        "internal_gate": internal_gate,
+        "override": override,
+        "b_subtype": extracted["b_subtype"],
+        "industry_subtag": industry_subtag,
+        "module_needs": extracted["module_needs"],
+        "overseas_hard": extracted["overseas_hard"],
+        "features": feats,
+        "evidence": evidence[:3],
+    }
+
+
+# ============================================================================
+# Master & Historical Base Candidate Pool Loader
+# ============================================================================
 
 def _load_redacted_names() -> list[str]:
     guardrails_path = DEFAULT_CAREER_BASE_DIR / "guardrails.md"
@@ -533,8 +1241,9 @@ def _load_redacted_names() -> list[str]:
 
 def _resume_json_to_text(data: dict[str, Any]) -> str:
     parts: list[str] = []
-    if data.get("target_role"):
-        parts.append(str(data["target_role"]))
+    for top_k in ("target_role", "header_tagline"):
+        if data.get(top_k):
+            parts.append(str(data[top_k]))
     for sec in ("work_experiences", "project_experiences"):
         for entry in data.get(sec) or []:
             if not isinstance(entry, dict):
@@ -548,6 +1257,56 @@ def _resume_json_to_text(data: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def _extract_primary_zone_terms(data: dict[str, Any], manifest_item: dict[str, Any] | None = None) -> set[str]:
+    """Extract high-weight terms appearing in header_tagline, target_role, or top-screen bullets."""
+    parts: list[str] = []
+    for top_k in ("target_role", "header_tagline"):
+        if data.get(top_k):
+            parts.append(str(data[top_k]))
+    work = data.get("work_experiences") or []
+    if len(work) >= 1 and isinstance(work[0], dict):
+        if work[0].get("summary"):
+            parts.append(str(work[0]["summary"]))
+        for b in (work[0].get("bullets") or [])[:3]:
+            if b:
+                parts.append(str(b))
+    if len(work) >= 2 and isinstance(work[1], dict):
+        for b in (work[1].get("bullets") or [])[:2]:
+            if b:
+                parts.append(str(b))
+    proj = data.get("project_experiences") or []
+    if len(proj) >= 1 and isinstance(proj[0], dict):
+        if proj[0].get("summary"):
+            parts.append(str(proj[0]["summary"]))
+        for b in (proj[0].get("bullets") or [])[:1]:
+            if b:
+                parts.append(str(b))
+    terms = set(_extract_legal_terms("\n".join(parts)))
+    if isinstance(manifest_item, dict):
+        for anc in (manifest_item.get("primary_anchors") or []):
+            s = str(anc or "").strip()
+            if s:
+                terms.add(s)
+    return terms
+
+
+def _infer_resume_modules(text: str, terms: set[str], manifest_item: dict[str, Any] | None = None) -> set[str]:
+    if isinstance(manifest_item, dict) and isinstance(manifest_item.get("modules_included"), list):
+        explicit = {str(x).strip() for x in manifest_item["modules_included"] if str(x).strip()}
+        if explicit:
+            return explicit
+    mods: set[str] = set()
+    if terms & {"评测体系", "Badcase分析", "消融验证", "防泄露验证"}:
+        mods.add("eval_metric")
+    if "AI Coding" in terms or re.search(r"github\.com|开源全栈|AI\s*Coding|Vibe\s*Coding", text, re.I):
+        mods.add("ai_coding")
+    if ("RAG" in terms and "知识库" in terms) or ("知识图谱" in terms) or ("数据底座" in text):
+        mods.add("data_rag_depth")
+    if ("团队带教" in terms) or ("项目管理" in terms and re.search(r"\d+\s*人团队|项目经理|带教", text)):
+        mods.add("pmo_team")
+    return mods
+
+
 def load_base_candidates(
     base_resumes_dir: str | Path | None = None,
     outputs_dir: str | Path | None = None,
@@ -559,6 +1318,9 @@ def load_base_candidates(
     blacklist = _load_redacted_names() if redacted_names is None else [x.strip() for x in redacted_names if str(x).strip()]
 
     master_terms = {tpl: set(terms) for tpl, terms in _COLD_START_TEMPLATE_TERMS.items()}
+    master_primary_terms = {tpl: set(terms) for tpl, terms in _COLD_START_PRIMARY_TERMS.items()}
+    master_modules = {tpl: set(mods) for tpl, mods in _COLD_START_TEMPLATE_MODULES.items()}
+    master_labels = dict(TEMPLATE_LABELS)
     candidates: list[dict[str, Any]] = []
 
     manifest_path = base_dir / "manifest.json"
@@ -592,22 +1354,40 @@ def load_base_candidates(
                 continue
             text = _resume_json_to_text(jdata)
             terms = set(_extract_legal_terms(text))
-            if tpl in master_terms and terms:
-                master_terms[tpl] = terms
+            p_terms = _extract_primary_zone_terms(jdata, item)
+            mods = _infer_resume_modules(text, terms, item)
+            persona_code = str(item.get("persona") or TEMPLATE_TO_PERSONA.get(tpl, "")).strip().upper()
+            short_lbl = str(item.get("short_label") or item.get("label") or "").strip()
+            if tpl in TEMPLATE_IDS:
+                if terms:
+                    master_terms[tpl] = terms
+                if p_terms:
+                    master_primary_terms[tpl] = p_terms
+                if mods:
+                    master_modules[tpl] = mods
+                if short_lbl:
+                    master_labels[tpl] = short_lbl
             candidates.append({
                 "path": str(cand_path),
                 "display_path": str(item.get("display_path") or cand_path.as_posix()),
                 "source": "master",
                 "template": tpl if tpl in TEMPLATE_IDS else "",
+                "persona": persona_code if persona_code in PERSONA_IDS else TEMPLATE_TO_PERSONA.get(tpl, ""),
                 "job_id": "",
                 "target_role": str(jdata.get("target_role") or ""),
                 "terms": terms,
+                "primary_terms": p_terms,
+                "modules": mods,
                 "domains": set(item.get("domains") or []),
             })
 
     if out_dir.is_dir():
         try:
-            subdirs = sorted((d for d in out_dir.iterdir() if d.is_dir() and not d.name.startswith(".")), key=lambda p: p.name, reverse=True)
+            subdirs = sorted(
+                (d for d in out_dir.iterdir() if d.is_dir() and not d.name.startswith(".")),
+                key=lambda p: p.name,
+                reverse=True,
+            )
         except OSError:
             subdirs = []
         for subdir in subdirs:
@@ -624,7 +1404,10 @@ def load_base_candidates(
             if blacklist and any(name in text for name in blacklist):
                 continue
             terms = set(_extract_legal_terms(text))
+            p_terms = _extract_primary_zone_terms(jdata)
+            mods = _infer_resume_modules(text, terms)
             hist_domains: set[str] = set()
+            hist_persona = str(jdata.get("persona") or "").strip().upper()
             snap_path = subdir / "jd_snapshot.json"
             snap_jid = str(jdata.get("job_id") or "")
             if snap_path.is_file():
@@ -632,8 +1415,21 @@ def load_base_candidates(
                     snap = _read_json_safe(str(snap_path))
                     if isinstance(snap, dict):
                         snap_jid = str(snap.get("job_id") or snap_jid)
-                        dom = evaluate_job_domain({"title": snap.get("title", ""), "company_industry": snap.get("company_industry", "")}, snap)
+                        snap_job = {
+                            "title": snap.get("title", ""),
+                            "company_industry": snap.get("company_industry", ""),
+                            "company_scale": snap.get("company_scale", ""),
+                        }
+                        dom = evaluate_job_domain(snap_job, snap)
                         hist_domains.update(dom.get("tags") or [])
+                        if hist_persona not in PERSONA_IDS and (snap.get("jd") or snap.get("jd_clean")):
+                            p_info = classify_job_persona(
+                                snap_job,
+                                {"jd": snap.get("jd_clean") or snap.get("jd") or "", "skill_tags": snap.get("skill_tags") or []},
+                                domain_info=dom,
+                            )
+                            if p_info["mode"] != "generic":
+                                hist_persona = p_info["primary"]
                 except (OSError, ValueError):
                     pass
             try:
@@ -644,15 +1440,21 @@ def load_base_candidates(
                 "path": str(exp_json),
                 "display_path": rel_disp,
                 "source": "history",
-                "template": "",
+                "template": PERSONA_TO_TEMPLATE.get(hist_persona, ""),
+                "persona": hist_persona if hist_persona in PERSONA_IDS else "",
                 "job_id": snap_jid,
                 "target_role": str(jdata.get("target_role") or ""),
                 "terms": terms,
+                "primary_terms": p_terms,
+                "modules": mods,
                 "domains": hist_domains,
             })
 
     return {
         "master_terms": master_terms,
+        "master_primary_terms": master_primary_terms,
+        "master_modules": master_modules,
+        "master_labels": master_labels,
         "candidates": candidates,
         "has_masters": any(c["source"] == "master" for c in candidates),
     }
@@ -664,25 +1466,51 @@ def select_best_patch_base(
     domain_tags: list[str],
     base_pool: dict[str, Any],
     job_id: str = "",
+    *,
+    persona_primary: str = "",
 ) -> tuple[str, str]:
-    """Select the closest base JSON from master base_resumes and audited 04_outputs history."""
+    """Select the closest base JSON locked to the winning persona/template (zero cross-persona drift)."""
     candidates = (base_pool or {}).get("candidates") or []
     if not candidates:
         return "", "cold_start"
+
+    target_persona = (
+        persona_primary.strip().upper()
+        if persona_primary and persona_primary.strip().upper() in PERSONA_IDS
+        else TEMPLATE_TO_PERSONA.get(best_template, "")
+    )
+    has_exact_master = any(
+        c["source"] == "master" and c.get("template") == best_template
+        for c in candidates
+    )
+
+    eligible: list[dict[str, Any]] = []
+    for cand in candidates:
+        same_job = bool(job_id and cand.get("job_id") == job_id)
+        if cand["source"] == "master":
+            if has_exact_master and cand.get("template") != best_template:
+                continue
+            eligible.append(cand)
+        else:
+            cand_persona = cand.get("persona") or ""
+            if same_job or not target_persona or not cand_persona or cand_persona == target_persona:
+                eligible.append(cand)
+
+    if not eligible:
+        eligible = candidates
 
     jd_set = set(jd_legal_terms)
     dom_set = set(domain_tags or [])
     best_cand = None
     best_rank = (-1, -1, -1)
 
-    for cand in candidates:
+    for cand in eligible:
         overlap_kw = len(jd_set & cand["terms"]) if jd_set else 0
         overlap_dom = len(dom_set & cand["domains"]) if dom_set else 0
         tpl_match = 1 if (best_template in TEMPLATE_IDS and cand.get("template") == best_template) else 0
         same_job = 1 if (job_id and cand.get("job_id") == job_id) else 0
-        # Rank prefers keyword coverage + domain affinity + matching template archetype (+ same-job tiebreak)
         rank = (
-            overlap_kw * 3 + overlap_dom * 5 + tpl_match * 4 + same_job * 2,
+            overlap_kw * 3 + overlap_dom * 4 + tpl_match * 6 + same_job * 5,
             1 if cand["source"] == "history" else 0,
             overlap_kw,
         )
@@ -695,63 +1523,113 @@ def select_best_patch_base(
     return best_cand["display_path"], best_cand["source"]
 
 
-def _compute_archetype_scores(sections: dict[str, str]) -> tuple[dict[str, int], dict[str, float]]:
-    zones = (
-        ("title", sections.get("title_and_tags", ""), 3.0),
-        ("duty", sections.get("duty_text", ""), 1.5),
-        ("req", sections.get("req_main", ""), 1.0),
-        ("bonus", sections.get("bonus_text", ""), 0.4),
-    )
+# ============================================================================
+# Stage 2 Scoped Fit Scorer (F1-F4) & 4-Tier Router
+# ============================================================================
 
-    dim_strength: dict[str, float] = {dim: 0.0 for dim in _ARCHETYPE_LEXICON}
-    for _zname, ztext, zw in zones:
-        if not ztext:
-            continue
-        zlow = ztext.lower()
-        zone_asc_dims: dict[str, int] = {}
-        if _ARCH_ASCII_RX is not None:
-            for m in _ARCH_ASCII_RX.finditer(ztext):
-                d = _ARCH_GROUP_MAP.get(m.lastgroup or "")
-                if d and zone_asc_dims.get(d, 0) < 1:
-                    zone_asc_dims[d] = 1
-        for dim, zh_terms in _ARCH_ZH.items():
-            hit_count = zone_asc_dims.get(dim, 0)
-            for t in zh_terms:
-                if t in zlow:
-                    hit_count += 1
-                    if hit_count >= 3:
-                        break
-            if hit_count:
-                dim_strength[dim] += zw * min(hit_count, 3)
+def _score_template_fit(
+    tpl: str,
+    persona_info: dict[str, Any],
+    jd_legal_terms: list[str],
+    domain_tags: list[str],
+    pool: dict[str, Any],
+    total_penalty: int,
+    has_any_signal: bool,
+    role_mismatch: bool,
+    hf_count: int,
+    overseas_hard: bool,
+) -> dict[str, Any]:
+    """Compute F1-F4 fit score (0-100) for a given template M1/M2/M3."""
+    tpl_persona = TEMPLATE_TO_PERSONA[tpl]
+    master_terms_map = pool.get("master_terms") or _COLD_START_TEMPLATE_TERMS
+    master_prim_map = pool.get("master_primary_terms") or _COLD_START_PRIMARY_TERMS
+    master_mod_map = pool.get("master_modules") or _COLD_START_TEMPLATE_MODULES
 
-    for dim in dim_strength:
-        dim_strength[dim] = min(6.0, dim_strength[dim])
+    t_vocab = master_terms_map.get(tpl, _COLD_START_TEMPLATE_TERMS[tpl])
+    p_vocab = master_prim_map.get(tpl, _COLD_START_PRIMARY_TERMS[tpl]) & t_vocab
+    t_mods = master_mod_map.get(tpl, _COLD_START_TEMPLATE_MODULES[tpl])
 
-    total_signal = sum(dim_strength.values())
-    title_text = sections.get("title_and_tags", "")
-    title_low = title_text.lower()
-    has_pm_title = bool(_PM_ROLE_ALLOW_RE.search(title_text))
+    # F1: Position-weighted anchor coverage (0-45)
+    if jd_legal_terms:
+        weight_sum = 0.0
+        missing: list[str] = []
+        for kw in jd_legal_terms:
+            if kw in p_vocab:
+                weight_sum += 1.0
+            elif kw in t_vocab:
+                weight_sum += 0.72
+            else:
+                missing.append(kw)
+                if kw in _PATCHABLE_LEGAL_SET:
+                    weight_sum += 0.32
+        cov_ratio = weight_sum / len(jd_legal_terms)
+        # Small breadth damper when JD only matched 1 generic term
+        breadth_factor = 0.78 if len(jd_legal_terms) == 1 else (0.92 if len(jd_legal_terms) == 2 else 1.0)
+        f1_coverage = min(45, int(round(45.0 * cov_ratio * breadth_factor)))
+        missing = missing[:5]
+    else:
+        f1_coverage = 10 if has_any_signal else 0
+        missing = []
 
-    raw_scores: dict[str, int] = {}
-    for tpl in TEMPLATE_IDS:
-        weights = _TEMPLATE_DIM_WEIGHTS[tpl]
-        weighted_sum = sum(dim_strength[d] * weights[d] for d in _ARCHETYPE_LEXICON)
-        if total_signal <= 0.1:
-            base = 6.0 if has_pm_title else 0.0
+    # F2: Cross-cutting module readiness (0-25)
+    req_patchable = [m for m in persona_info["module_needs"] if m != "overseas_hard"]
+    satisfied_mods = [m for m in req_patchable if m in t_mods]
+    missing_patchable_mods = [m for m in req_patchable if m not in t_mods]
+    if not has_any_signal:
+        f2_modules = 0
+    else:
+        mod_base = 20 + min(5, len(satisfied_mods) * 3)
+        mod_deduct = min(12, len(missing_patchable_mods) * 5)
+        f2_modules = max(10, min(25, mod_base - mod_deduct))
+
+    # F3: Scoped domain & scenario affinity (0-30; B-specific vertical distance, neutral for A/C)
+    dom_set = set(domain_tags or [])
+    if not has_any_signal:
+        f3_affinity = 0
+    elif tpl_persona == "A":
+        f3_affinity = 25
+        if dom_set & {"Agent/AI平台", "在线教育", "CRM/企服/SaaS"}:
+            f3_affinity = 28
+    elif tpl_persona == "C":
+        f3_affinity = 25
+        if dom_set & {"AIGC/多模态", "在线教育", "社交/文娱/游戏", "广告/营销/增长"}:
+            f3_affinity = 28
+    else:
+        if persona_info["b_subtype"] == "general_saas":
+            f3_affinity = 26
+            if dom_set & {"在线教育", "CRM/企服/SaaS", "Agent/AI平台"}:
+                f3_affinity = 29
+        elif domain_tags:
+            f3_affinity = max(_B_VERTICAL_AFFINITY_30.get(tag, 15) for tag in domain_tags)
         else:
-            # Normalize against both absolute signal depth and relative share
-            abs_part = min(28.0, weighted_sum * 2.1)
-            rel_part = min(10.0, (weighted_sum / (total_signal + 1.5)) * 10.5)
-            base = abs_part + rel_part
+            f3_affinity = 20
 
-        zh_anc, asc_anc = _COMPILED_TITLE_ANCHORS[tpl]
-        anc_hits = sum(1 for t in zh_anc if t in title_low)
-        if asc_anc is not None:
-            anc_hits += len(asc_anc.findall(title_text))
-        title_bonus = min(8.0, anc_hits * 3.0)
-        raw_scores[tpl] = max(0, min(40, int(round(base + title_bonus))))
+    # Perspective alignment adjustment for non-winning templates in template_scores comparison
+    win_p = persona_info["primary"]
+    if tpl_persona != win_p:
+        prob_gap = max(0.0, persona_info["probs"].get(win_p, 0.34) - persona_info["probs"].get(tpl_persona, 0.33))
+        perspective_adj = -min(22, max(3, int(round(prob_gap * 32.0))))
+    else:
+        perspective_adj = 0
 
-    return raw_scores, dim_strength
+    raw_total = f1_coverage + f2_modules + f3_affinity + total_penalty + perspective_adj
+    capped = max(0, min(100, raw_total))
+    if not has_any_signal:
+        capped = 0
+    elif role_mismatch or hf_count >= 2:
+        capped = min(45, capped)
+    elif hf_count == 1 or overseas_hard:
+        capped = min(79, capped)
+
+    return {
+        "score": capped,
+        "F1_coverage": f1_coverage,
+        "F2_modules": f2_modules,
+        "F3_affinity": f3_affinity,
+        "F4_penalty": total_penalty,
+        "missing": missing,
+        "patchable_modules": missing_patchable_mods,
+    }
 
 
 def evaluate_job_match(
@@ -761,21 +1639,28 @@ def evaluate_job_match(
     domain_info: dict[str, Any] | None = None,
     annotation: dict[str, Any] | None = None,
     base_pool: dict[str, Any] | None = None,
+    weights_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate offline template match (M1/M2/M3), hard fails, route tier, and base recommendation."""
+    """Evaluate V3.2 two-stage persona classification, F1-F4 fit score, route tier, and locked base recommendation."""
     j = job if isinstance(job, dict) else {}
     d = detail if isinstance(detail, dict) else {}
     pool = base_pool if base_pool is not None else load_base_candidates()
+    master_labels = pool.get("master_labels") or TEMPLATE_LABELS
 
     sections = slice_jd_sections(j, d)
     hard_fails, forbidden_hits = detect_hard_fails(sections, j, d)
     dom = domain_info if isinstance(domain_info, dict) else evaluate_job_domain(j, d)
     domain_tags = list(dom.get("tags") or [])
 
-    arch_scores, dim_strength = _compute_archetype_scores(sections)
-    total_signal = sum(dim_strength.values())
+    persona_info = classify_job_persona(
+        j,
+        d,
+        domain_info=dom,
+        sections=sections,
+        annotation=annotation,
+        weights_cfg=weights_cfg,
+    )
 
-    # Extract core JD legal keywords prioritized across title + duty + req_main
     priority_text = "\n".join(
         p for p in (sections["title_and_tags"], sections["duty_text"], sections["req_main"]) if p
     )
@@ -783,10 +1668,7 @@ def evaluate_job_match(
     if not jd_legal_terms and sections["bonus_text"]:
         jd_legal_terms = _extract_legal_terms(sections["bonus_text"])
 
-    master_terms = pool.get("master_terms") or _COLD_START_TEMPLATE_TERMS
-
-    # Role mismatch gate: block obvious non-PM titles (architect/engineer/designer/sales/delivery)
-    title_raw = str(j.get("title") or "").strip()
+    title_raw = str(j.get("title") or d.get("title") or "").strip()
     role_mismatch = bool(
         title_raw and _NON_PM_ROLE_RE.search(title_raw) and not _PM_ROLE_ALLOW_RE.search(title_raw)
     )
@@ -801,64 +1683,56 @@ def evaluate_job_match(
             }
         ]
 
-    has_any_signal = (total_signal > 0.1) or bool(jd_legal_terms) or bool(domain_tags)
+    has_any_signal = (
+        persona_info["confidence_energy"] > 0.08
+        or bool(jd_legal_terms)
+        or bool(domain_tags)
+        or bool(_PM_ROLE_ALLOW_RE.search(title_raw))
+    )
 
-    # Dim 3: Industry/domain affinity (0-20)
-    if domain_tags:
-        domain_score = max(_DOMAIN_AFFINITY.get(tag, 12) for tag in domain_tags)
-    elif has_any_signal:
-        domain_score = 8
-    else:
-        domain_score = 0
-
-    # Dim 4: Penalty
     hf_count = len(hard_fails)
     hf_penalty = -35 if hf_count >= 2 else (-15 if hf_count == 1 else 0)
-    # Count forbidden terms not already represented by a Hard Fail category
+    overseas_hard = bool(persona_info["overseas_hard"])
+    ov_penalty = -8 if overseas_hard else 0
     non_role_hf = hf_count - (1 if role_mismatch else 0)
     fb_penalty = -min(12, max(0, len(forbidden_hits) - non_role_hf) * 3) if forbidden_hits else 0
-    total_penalty = max(-35, hf_penalty + fb_penalty)
+    total_penalty = max(-45, hf_penalty + ov_penalty + fb_penalty)
+
+    win_persona = persona_info["primary"]
+    raw_best_tpl = PERSONA_TO_TEMPLATE[win_persona]
 
     template_scores: dict[str, int] = {}
     tpl_details: dict[str, dict[str, Any]] = {}
     for tpl in TEMPLATE_IDS:
-        t_vocab = master_terms.get(tpl, _COLD_START_TEMPLATE_TERMS[tpl])
-        if jd_legal_terms:
-            hit_cnt = sum(1 for kw in jd_legal_terms if kw in t_vocab)
-            kw_score = min(30, int(round(30 * (hit_cnt / len(jd_legal_terms)))))
-            missing = [kw for kw in jd_legal_terms if kw not in t_vocab][:5]
-        else:
-            kw_score = 0
-            missing = []
+        det_fit = _score_template_fit(
+            tpl=tpl,
+            persona_info=persona_info,
+            jd_legal_terms=jd_legal_terms,
+            domain_tags=domain_tags,
+            pool=pool,
+            total_penalty=total_penalty,
+            has_any_signal=has_any_signal,
+            role_mismatch=role_mismatch,
+            hf_count=hf_count,
+            overseas_hard=overseas_hard,
+        )
+        template_scores[tpl] = det_fit["score"]
+        tpl_details[tpl] = det_fit
 
-        raw_total = arch_scores[tpl] + kw_score + domain_score + total_penalty
-        capped = max(0, min(100, raw_total))
-        if not has_any_signal:
-            capped = 0
-        elif role_mismatch or hf_count >= 2:
-            capped = min(45, capped)
-        elif hf_count == 1:
-            capped = min(79, capped)
-
-        template_scores[tpl] = capped
-        tpl_details[tpl] = {
-            "archetype": arch_scores[tpl],
-            "keywords": kw_score,
-            "domain": domain_score,
-            "penalty": total_penalty,
-            "missing": missing,
-        }
-
-    # Select best template (tie-breaker: M1 > M3 > M2)
-    tie_pref = {"M1": 3, "M3": 2, "M2": 1}
-    raw_best_tpl = max(TEMPLATE_IDS, key=lambda t: (template_scores[t], arch_scores[t], tie_pref[t]))
+    # Ensure winning Stage 1 persona's template never trails another template in display score
     best_score = template_scores[raw_best_tpl]
+    for other_tpl in TEMPLATE_IDS:
+        if other_tpl != raw_best_tpl and template_scores[other_tpl] >= best_score and best_score > 0:
+            template_scores[other_tpl] = max(0, best_score - 2)
+
     best_sub = tpl_details[raw_best_tpl]
     missing_kws = best_sub["missing"]
+    patchable_mods = best_sub["patchable_modules"]
+    unpatchable_mods = ["overseas_hard"] if overseas_hard else []
 
     if role_mismatch or hf_count >= 2 or best_score < 50:
         grade = "C"
-    elif hf_count == 0 and best_score >= 80:
+    elif hf_count == 0 and not overseas_hard and best_score >= 80:
         grade = "A"
     else:
         grade = "B"
@@ -868,45 +1742,99 @@ def evaluate_job_match(
         route_tier = "SKIP"
     elif ann_prio == "1" or best_score < 65:
         route_tier = "FULL_TAILOR"
-    elif grade == "A" and best_score >= 80 and len(missing_kws) <= 1:
+    elif (
+        persona_info["mode"] == "single"
+        and grade == "A"
+        and best_score >= 80
+        and len(missing_kws) <= 1
+        and len(patchable_mods) == 0
+    ):
         route_tier = "DIRECT_SEND"
     else:
         route_tier = "PATCH_REUSE"
 
     best_template = "NONE" if route_tier == "SKIP" else raw_best_tpl
+    best_tpl_label = TEMPLATE_LABELS["NONE"] if best_template == "NONE" else master_labels.get(best_template, TEMPLATE_LABELS[best_template])
+
     jid = str(j.get("job_id") or d.get("job_id") or "").strip()
     rec_base, rec_source = (
         ("", "cold_start")
         if route_tier == "SKIP"
-        else select_best_patch_base(jd_legal_terms, raw_best_tpl, domain_tags, pool, job_id=jid)
+        else select_best_patch_base(
+            jd_legal_terms,
+            raw_best_tpl,
+            domain_tags,
+            pool,
+            job_id=jid,
+            persona_primary=win_persona,
+        )
     )
+
+    persona_payload = {
+        "primary": win_persona,
+        "primary_label": PERSONA_LABELS[win_persona],
+        "secondary": persona_info["secondary"],
+        "secondary_label": PERSONA_LABELS.get(persona_info["secondary"], ""),
+        "mode": persona_info["mode"],
+        "probs": persona_info["probs"],
+        "confidence_energy": persona_info["confidence_energy"],
+        "internal_gate": persona_info["internal_gate"],
+        "override": persona_info["override"],
+        "b_subtype": persona_info["b_subtype"] if "B" in (win_persona, persona_info["secondary"]) else "",
+        "industry_subtag": persona_info["industry_subtag"],
+        "module_needs": persona_info["module_needs"],
+        "patchable_modules": patchable_mods,
+        "unpatchable_modules": unpatchable_mods,
+        "evidence": persona_info["evidence"],
+    }
+
+    fit_scores = {
+        "F1_coverage": best_sub["F1_coverage"],
+        "F2_modules": best_sub["F2_modules"],
+        "F3_affinity": best_sub["F3_affinity"],
+        "F4_penalty": best_sub["F4_penalty"],
+    }
 
     hard_fail_labels = [hf["summary"] for hf in hard_fails]
     reason_parts: list[str] = []
+    if persona_info["mode"] == "hybrid" and persona_info["secondary"]:
+        reason_parts.append(f"混合画像 {win_persona}+{persona_info['secondary']}（建议主母版微调补卡）")
+    elif persona_info["mode"] == "generic":
+        reason_parts.append(f"JD信号较泛→默认归{win_persona}")
+    else:
+        reason_parts.append(f"画像 {PERSONA_LABELS[win_persona]}({int(round(persona_info['probs'][win_persona] * 100))}%)")
+
     if hard_fail_labels:
         reason_parts.append(f"硬门槛: {'/'.join(hard_fail_labels[:2])}")
+    if overseas_hard:
+        reason_parts.append("不可补缺口: 海外本地化/工作语言硬要求")
     if jd_legal_terms:
         reason_parts.append(f"命中 {'/'.join(jd_legal_terms[:4])}")
+    if patchable_mods:
+        reason_parts.append(f"可插拔补齐: {'/'.join(patchable_mods)}")
     if missing_kws:
         reason_parts.append(f"缺口 {'/'.join(missing_kws[:3])}")
     elif route_tier == "DIRECT_SEND":
-        reason_parts.append("核心词全覆盖可直投")
+        reason_parts.append("纯画像核心词全覆盖可直投")
     if forbidden_hits:
         reason_parts.append(f"隔离 {'/'.join(forbidden_hits[:3])}")
 
     return {
         "best_template": best_template,
-        "best_template_label": TEMPLATE_LABELS[best_template],
+        "best_template_label": best_tpl_label,
         "score": best_score,
         "grade": grade,
         "route_tier": route_tier,
         "route_label": ROUTE_TIER_LABELS[route_tier],
+        "persona": persona_payload,
+        "fit_scores": fit_scores,
         "template_scores": template_scores,
+        # Backward-compatible sub_scores mapping for legacy callers
         "sub_scores": {
-            "archetype": best_sub["archetype"],
-            "keywords": best_sub["keywords"],
-            "domain": best_sub["domain"],
-            "penalty": best_sub["penalty"],
+            "archetype": best_sub["F1_coverage"],
+            "keywords": best_sub["F2_modules"],
+            "domain": best_sub["F3_affinity"],
+            "penalty": best_sub["F4_penalty"],
         },
         "hard_fails": hard_fail_labels,
         "forbidden_hits": forbidden_hits,
@@ -915,8 +1843,8 @@ def evaluate_job_match(
         "recommended_base_source": rec_source,
         "reason": (
             "；".join(reason_parts)
-            if reason_parts
-            else ("未检测到有效岗位或业务领域信号" if not has_any_signal else "通用 AI/SaaS 岗位匹配")
+            if has_any_signal
+            else "未检测到有效岗位或业务领域信号"
         ),
     }
 
@@ -929,8 +1857,9 @@ def evaluate_dataset_matches(
     annotations: dict[str, Any] | None = None,
     base_resumes_dir: str | Path | None = None,
     outputs_dir: str | Path | None = None,
+    weights_path: str | Path | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Batch-score all jobs using a single cached scan of master + historical resume bases."""
+    """Batch-score all jobs using a single cached scan of weights + master/historical resume bases."""
     jobs_list = jobs if isinstance(jobs, list) else []
     details_list = details if isinstance(details, list) else []
     domains_map = domains if isinstance(domains, dict) else {}
@@ -949,6 +1878,7 @@ def evaluate_dataset_matches(
             by_link[link] = det
 
     base_pool = load_base_candidates(base_resumes_dir=base_resumes_dir, outputs_dir=outputs_dir)
+    weights_cfg = load_persona_weights(weights_path)
 
     result: dict[str, dict[str, Any]] = {}
     for idx, job in enumerate(jobs_list):
@@ -967,6 +1897,7 @@ def evaluate_dataset_matches(
             domain_info=dom_info,
             annotation=ann,
             base_pool=base_pool,
+            weights_cfg=weights_cfg,
         )
     return result
 
@@ -992,6 +1923,7 @@ def evaluate_adhoc_jd(
     *,
     base_resumes_dir: str | Path | None = None,
     outputs_dir: str | Path | None = None,
+    annotation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Score a single ad-hoc JD payload (from viewer modal or browser extension) in memory."""
     if not isinstance(payload, dict):
@@ -1004,7 +1936,8 @@ def evaluate_adhoc_jd(
     t0 = time.perf_counter()
     title = str(payload.get("title") or "").strip()[:120]
     company = str(payload.get("company") or "").strip()[:120]
-    industry = str(payload.get("industry") or "").strip()[:120]
+    industry = str(payload.get("industry") or payload.get("company_industry") or "").strip()[:120]
+    company_scale = str(payload.get("company_scale") or "").strip()[:60]
     salary = str(payload.get("salary") or "").strip()[:60]
     location = str(payload.get("location") or "").strip()[:80]
     source = str(payload.get("source") or "viewer_modal").strip()[:40] or "viewer_modal"
@@ -1016,6 +1949,7 @@ def evaluate_adhoc_jd(
         "title": title,
         "boss_name": company,
         "company_industry": industry,
+        "company_scale": company_scale,
         "salary": salary,
         "location": location,
         "skills": skills_str,
@@ -1039,7 +1973,7 @@ def evaluate_adhoc_jd(
         job,
         detail,
         domain_info=domain_info,
-        annotation=None,
+        annotation=annotation,
         base_pool=base_pool,
     )
 

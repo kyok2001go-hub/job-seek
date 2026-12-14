@@ -38,11 +38,54 @@ ABSTRACT_PREFIX_RE = re.compile(
 )
 DELIVERY_VERB_RE = re.compile(r"(主导|交付|上线|推出|建立|搭建|重构|落地|开发|完成|带教|负责|解决)")
 OBSCURE_JARGON_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (re.compile(r"参考源强约束"), "参考源强约束", "建议改用大白话，如“上传内部课件作为参考范围并结合人工审校”"),
+    (re.compile(r"参考源强约束"), "参考源强约束", "建议改用大白话，如“限定参考课件范围并结合人工审校”"),
+    (re.compile(r"(?<!参考)来源强约束"), "来源强约束", "生造缩写词，建议改用大白话，如“限定参考课件范围并结合人工审校”"),
     (re.compile(r"多营期串扰"), "多营期串扰", "建议改用大白话，如“让不同期次培训数据相互独立、互不影响”"),
     (re.compile(r"贯穿[^，。；]{0,12}闭环"), "贯穿…闭环", "请核对是否为两个独立功能硬凑成的闭环，避免语义失真"),
     (re.compile(r"内容隔离复制架构"), "内容隔离复制架构", "建议补充业务大白话解释，如“各期内容独立复制、互不干扰”"),
+    (
+        re.compile(r"AIGC\s*智能文档(?:对话|问答)", re.IGNORECASE),
+        "AIGC智能文档对话",
+        "“文档对话/问答”属知识库检索问答能力，请勿为凑词生硬前置粘贴“AIGC”标签",
+    ),
+    (
+        re.compile(r"多租户权限数据隔离"),
+        "多租户权限数据隔离",
+        "三个双字名词生硬粘连，建议改为“多租户数据隔离”或“多租户权限与数据隔离”",
+    ),
 )
+
+_GLOSSARY_BRACKET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?:大模型|大语言模型)\s*[（(]\s*LLMs?\s*[)）]", re.IGNORECASE), "大模型(LLM)"),
+    (re.compile(r"工作流\s*[（(]\s*Workflows?\s*[)）]", re.IGNORECASE), "工作流(Workflow)"),
+    (re.compile(r"(?:智能体|多智能体)\s*[（(]\s*(?:AI\s*)?(?:Multi-)?Agents?\s*[)）]", re.IGNORECASE), "智能体(Agent)"),
+    (re.compile(r"提示词(?:工程)?\s*[（(]\s*Prompts?(?:\s*Engineering)?\s*[)）]", re.IGNORECASE), "提示词(Prompt)"),
+    (re.compile(r"检索增强(?:生成)?\s*[（(]\s*RAG\s*[)）]", re.IGNORECASE), "检索增强(RAG)"),
+    (re.compile(r"从\s*0\s*到\s*1\s*[（(]\s*0\s*[-–—→]\s*1\s*[)）]"), "从0到1(0-1)"),
+    (re.compile(r"(?:用户增长|日活跃?用户)\s*[（(]\s*DAU\s*[)）]", re.IGNORECASE), "用户增长(DAU)"),
+)
+_ASCII_GLOSS_BRACKET_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s*[（(]([A-Za-z][A-Za-z0-9\-/ ]{1,15})[)）]")
+
+_PROSE_TECH_FAMILY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("llm", re.compile(r"(?:大模型|大语言模型|(?<![A-Za-z0-9])LLMs?(?![A-Za-z0-9]))", re.IGNORECASE)),
+    ("agent", re.compile(r"(?:多?智能体|(?<![A-Za-z0-9])(?:Multi-)?Agents?(?![A-Za-z0-9]))", re.IGNORECASE)),
+    ("workflow", re.compile(r"(?:工作流|流程编排|(?<![A-Za-z0-9])Workflows?(?![A-Za-z0-9]))", re.IGNORECASE)),
+    ("rag", re.compile(r"(?:检索增强|向量检索|(?<![A-Za-z0-9])(?:Graph)?RAG(?![A-Za-z0-9]))", re.IGNORECASE)),
+    ("prompt", re.compile(r"(?:提示词|(?<![A-Za-z0-9])Prompts?(?![A-Za-z0-9]))", re.IGNORECASE)),
+    ("multimodal", re.compile(r"多模态")),
+    ("aigc", re.compile(r"(?<![A-Za-z0-9])AIGC(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("finetune", re.compile(r"(?:模型微调|(?<![A-Za-z0-9])(?:SFT|LoRA)(?![A-Za-z0-9]))", re.IGNORECASE)),
+    ("eval", re.compile(r"(?:评测体系|消融实验|(?<![A-Za-z0-9])Eval(?![A-Za-z0-9]))", re.IGNORECASE)),
+)
+
+_STRICT_PROSE_CODES = frozenset({
+    "BILINGUAL_BRACKET_STUFFING",
+    "CLAUSE_TECH_STACKING",
+    "FEATURE_LIST_OVERLOAD",
+    "OBSCURE_JARGON_WARNING",
+    "ABSTRACT_PREFIX_DETECTED",
+    "DUAL_TOPIC_PACKING",
+})
 DIRTY_CHAR_RE = re.compile(r"[\u200b-\u200f\ufeff\u202a-\u202e\u2060\x00-\x08\x0b\x0c\x0e-\x1f]")
 DIRTY_MARKER_RE = re.compile(r"(\[X%\]|\[待补充\]|\bTODO\b|\bTBD\b|\bneeds_proof\b|<<<|>>>|\{\")", re.IGNORECASE)
 
@@ -430,11 +473,64 @@ def _detect_dual_topic_packing(raw_prefix: str, body: str) -> str | None:
     return None
 
 
+def _detect_bilingual_bracket_stuffing(clean_text: str, body_part: str) -> str | None:
+    """Detect redundant glossary-style bilingual bracket annotations like '大模型（LLM）' or >=2 acronym glosses."""
+    for rx, _label in _GLOSSARY_BRACKET_PATTERNS:
+        m = rx.search(clean_text)
+        if m:
+            return m.group(0).strip()
+    glosses = [m.group(0).strip() for m in _ASCII_GLOSS_BRACKET_RE.finditer(body_part)]
+    if len(glosses) >= 2:
+        return " / ".join(glosses[:3])
+    return None
+
+
+def _detect_clause_tech_stacking(body: str) -> str | None:
+    """Detect >=3 distinct AI/tech concepts crammed into one short clause via hollow conjunction chains."""
+    if not body:
+        return None
+    body_no_parens = re.sub(r"[（(][^）)]*[）)]", "", body)
+    for raw_clause in re.split(r"[，,；;。]", body_no_parens):
+        clause = raw_clause.strip()
+        if not clause or len(clause) > 38:
+            continue
+        hit_fams = [fid for fid, rx in _PROSE_TECH_FAMILY_PATTERNS if rx.search(clause)]
+        if len(hit_fams) >= 3:
+            conjs = re.findall(r"(?:与|及|和|以及|、|/)", clause)
+            has_hollow_wrapper = bool(
+                re.search(r"(?:主导|负责|推进|完成|围绕)[^，。；]{0,30}(?:编排|调优|落地|建设|应用|开发|设计)", clause)
+            )
+            if conjs and (len(conjs) >= 2 or has_hollow_wrapper):
+                return f"单短句堆叠{len(hit_fams)}类技术术语('{clause[:28]}')"
+    return None
+
+
+def _detect_feature_list_overload(body: str) -> str | None:
+    """Detect laundry-list enumeration of >=6 feature nouns chained inside a single clause."""
+    if not body:
+        return None
+    stripped = re.sub(r"[（(][^）)]*[）)]", "", body)
+    stripped = re.sub(r"[“「『][^”」』]{1,18}[”」』]", "某模块", stripped)
+    for raw_clause in re.split(r"[，,；;。]", stripped):
+        clause = raw_clause.strip()
+        if len(clause) < 18:
+            continue
+        dunhao_cnt = clause.count("、")
+        conj_cnt = len(re.findall(r"(?:以及|与|及)", clause))
+        if dunhao_cnt >= 3 and (dunhao_cnt + conj_cnt) >= 5:
+            items = [p.strip() for p in re.split(r"(?:、|以及|与|及)", clause) if len(p.strip()) >= 2]
+            if len(items) >= 6:
+                return f"单分句连续罗列{len(items)}项功能名词('{clause[:26]}…')"
+    return None
+
+
 def audit_narrative_and_sanitation(
     data: dict[str, Any],
     core_index: int = 0,
+    *,
+    strict_prose: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    """Scan forbidden closing buzzwords, dirty markers/chars, abstract prefixes, packing, jargon, and L1 weak verbs."""
+    """Scan forbidden closing buzzwords, dirty markers/chars, abstract prefixes, packing, jargon, stuffing, and L1 weak verbs."""
     hard_fails: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     buzzword_count = 0
@@ -442,6 +538,9 @@ def audit_narrative_and_sanitation(
     multi_topic_packing_count = 0
     dual_topic_packing_count = 0
     obscure_jargon_count = 0
+    bilingual_bracket_count = 0
+    clause_tech_stacking_count = 0
+    feature_list_overload_count = 0
 
     for sec, idx, loc, text in _iter_experience_texts(data):
         if text.count("**") % 2 != 0:
@@ -551,6 +650,42 @@ def audit_narrative_and_sanitation(
                         }
                     )
 
+            bracket_tok = _detect_bilingual_bracket_stuffing(clean, body_part)
+            if bracket_tok:
+                bilingual_bracket_count += 1
+                warnings.append(
+                    {
+                        "code": "BILINGUAL_BRACKET_STUFFING",
+                        "location": loc,
+                        "token": bracket_tok,
+                        "message": f"出现词典式双语括号注音 '{bracket_tok}'，请改为单语种自然裸写并通过跨区分散覆盖关键词",
+                    }
+                )
+
+            stack_reason = _detect_clause_tech_stacking(body_part)
+            if stack_reason:
+                clause_tech_stacking_count += 1
+                warnings.append(
+                    {
+                        "code": "CLAUSE_TECH_STACKING",
+                        "location": loc,
+                        "token": stack_reason,
+                        "message": f"疑似为凑匹配度在单分句内空心堆砌技术词（{stack_reason}），请将技术词下沉绑定到具体业务机制",
+                    }
+                )
+
+            overload_reason = _detect_feature_list_overload(body_part)
+            if overload_reason:
+                feature_list_overload_count += 1
+                warnings.append(
+                    {
+                        "code": "FEATURE_LIST_OVERLOAD",
+                        "location": loc,
+                        "token": overload_reason,
+                        "message": f"功能罗列过多呈报菜名感（{overload_reason}），建议精简至 3–4 项代表模块并补充具体产品/工程设计细节",
+                    }
+                )
+
         if sec == "work_experiences" and idx == core_index and ".bullets[" in loc:
             b_num = int(loc.rsplit("[", 1)[1].rstrip("]"))
             if b_num < 3:
@@ -566,12 +701,24 @@ def audit_narrative_and_sanitation(
                         }
                     )
 
+    if strict_prose and warnings:
+        remaining_warnings: list[dict[str, Any]] = []
+        for item in warnings:
+            if item.get("code") in _STRICT_PROSE_CODES:
+                hard_fails.append(item)
+            else:
+                remaining_warnings.append(item)
+        warnings = remaining_warnings
+
     return hard_fails, warnings, {
         "buzzword_violation_count": buzzword_count,
         "abstract_prefix_count": abstract_prefix_count,
         "multi_topic_packing_count": multi_topic_packing_count,
         "dual_topic_packing_count": dual_topic_packing_count,
         "obscure_jargon_count": obscure_jargon_count,
+        "bilingual_bracket_count": bilingual_bracket_count,
+        "clause_tech_stacking_count": clause_tech_stacking_count,
+        "feature_list_overload_count": feature_list_overload_count,
     }
 
 
@@ -1322,6 +1469,7 @@ def run_audit(
     required_employers: list[str] | None = None,
     focus_highlights_path: Path | None = None,
     strict_focus: bool = False,
+    strict_prose: bool = False,
     greeting_path: Path | None = None,
     is_headhunter: bool = False,
     core_company: str | None = None,
@@ -1404,7 +1552,9 @@ def run_audit(
     hard_fails.extend(kw_fails)
     warnings.extend(kw_warns)
 
-    nar_fails, nar_warns, nar_metrics = audit_narrative_and_sanitation(data, core_index=core_index)
+    nar_fails, nar_warns, nar_metrics = audit_narrative_and_sanitation(
+        data, core_index=core_index, strict_prose=strict_prose
+    )
     hard_fails.extend(nar_fails)
     warnings.extend(nar_warns)
 
@@ -1476,6 +1626,9 @@ def run_audit(
             "multi_topic_packing_count": nar_metrics["multi_topic_packing_count"],
             "dual_topic_packing_count": nar_metrics["dual_topic_packing_count"],
             "obscure_jargon_count": nar_metrics["obscure_jargon_count"],
+            "bilingual_bracket_count": nar_metrics["bilingual_bracket_count"],
+            "clause_tech_stacking_count": nar_metrics["clause_tech_stacking_count"],
+            "feature_list_overload_count": nar_metrics["feature_list_overload_count"],
             "focus_coverage": focus_metrics,
             "required_employer_total": emp_metrics["required_employer_total"],
             "missing_required_employers": emp_metrics["missing_required_employers"],
@@ -1487,7 +1640,7 @@ def run_audit(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="简历定制确定性前置硬门禁审计脚本（V2.9.4）。")
+    parser = argparse.ArgumentParser(description="简历定制确定性前置硬门禁审计脚本（V3.2.1）。")
     parser.add_argument("--input", required=True, help="tailored_experience.json 路径")
     parser.add_argument("--facts", default=str(DEFAULT_FACTS), help="L1 事实总库 work_facts.md 路径")
     parser.add_argument("--guardrails", default=str(DEFAULT_GUARDRAILS), help="红线文件 guardrails.md 路径")
@@ -1501,6 +1654,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--required-employers", default=None, help="覆盖必留完整履历雇主名单（逗号/顿号分隔）")
     parser.add_argument("--focus-highlights", default=None, help="个人划重点清单 focus_highlights.md 路径")
     parser.add_argument("--strict-focus", action="store_true", help="将 P0_HIGHLIGHT_MISSED 升级为阻断错误")
+    parser.add_argument(
+        "--strict-prose",
+        action="store_true",
+        help="严格语感门禁（将双语括号注音、单短句技术词堆砌、超长功能报菜名、生造晦涩词与双事拼盘升级为阻断错误 exit=2）",
+    )
     parser.add_argument("--greeting", default=None, help="boss_greeting.txt 路径")
     parser.add_argument("--is-headhunter", action="store_true", help="按猎头岗位规则校验招呼语")
     parser.add_argument("--core-company", default=None, help="核心公司名（默认取第一段工作经历）")
@@ -1554,6 +1712,7 @@ def main(argv: list[str] | None = None) -> int:
             else None,
             focus_highlights_path=focus_path,
             strict_focus=args.strict_focus,
+            strict_prose=args.strict_prose,
             greeting_path=greeting_path,
             is_headhunter=args.is_headhunter,
             core_company=args.core_company,

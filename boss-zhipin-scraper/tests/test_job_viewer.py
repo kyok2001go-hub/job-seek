@@ -2460,7 +2460,7 @@ class AdhocScoreApiAndUiTests(unittest.TestCase):
                     health = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(health["ok"])
                 self.assertEqual(health["service"], "boss-job-viewer")
-                self.assertEqual(health["version"], "V3.1")
+                self.assertEqual(health["version"], "V3.2")
                 self.assertTrue(health["boot_id"])
 
                 # 2. POST /api/score-adhoc full payload
@@ -2960,11 +2960,248 @@ class AdhocSignalAndEnhancedValidityTests(unittest.TestCase):
                 sig_dup = r_dup["signal"]
                 self.assertIn("CROSS_COMPANY_DUP", sig_dup["flags"])
                 self.assertLessEqual(sig_dup["score"], 55)
-                self.assertTrue(any("老牌外包公司A" in r for r in sig_dup["risks"]))
+                self.assertIn(
+                    "老牌外包公司A",
+                    " ".join(sig_dup["risks"]),
+                )
             finally:
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=2)
+
+
+class PersonaTwoStageMatcherV32Tests(unittest.TestCase):
+    def test_internal_boundary_gate_prevents_industry_misrouting(self):
+        module = load_viewer_module()
+        # 1. Telecom hardware manufacturer hiring internal PLM/ALM R&D efficiency AI PM -> must route to A (M1), NOT hardware skip
+        hw_internal_job = {
+            "job_id": "v32_int_1",
+            "title": "ai产品经理",
+            "boss_name": "某大型通信终端企业",
+            "company_industry": "通信/网络设备",
+            "company_scale": "10000人以上",
+        }
+        hw_internal_det = {
+            "job_id": "v32_int_1",
+            "jd": (
+                "岗位职责：围绕公司内部数字化与研发效能建设需求，推动大模型与 Agent 在企业内部场景应用落地，"
+                "重点面向 PLM、ALM、研发管理与知识中台方向，提升多条业务线协同效率与交付质量。\n"
+                "任职要求：3年以上AI或企业平台产品经验，具备良好的流程梳理与推进能力。"
+            ),
+        }
+        res_int = module.evaluate_job_match(hw_internal_job, hw_internal_det)
+        self.assertEqual(res_int["persona"]["primary"], "A")
+        self.assertTrue(res_int["persona"]["internal_gate"])
+        self.assertEqual(res_int["best_template"], "M1")
+        self.assertNotEqual(res_int["route_tier"], "SKIP")
+
+        # 2. Casual game studio hiring company-level internal AI mid-platform PM -> must route to A (M1), NOT C
+        game_mid_job = {
+            "job_id": "v32_int_2",
+            "title": "AI应用产品经理（中台）",
+            "boss_name": "某休闲游戏发行公司",
+            "company_industry": "游戏",
+        }
+        game_mid_det = {
+            "job_id": "v32_int_2",
+            "jd": (
+                "我们是休闲游戏公司，全球买量发行。现需搭建公司级 AI 中台能力，以内部提效为核心，"
+                "将 Agent 与工作流能力沉淀为可复用中台产品，赋能公司内部各业务线规模化落地，提升自动化覆盖率。"
+            ),
+        }
+        res_game = module.evaluate_job_match(game_mid_job, game_mid_det)
+        self.assertEqual(res_game["persona"]["primary"], "A")
+        self.assertEqual(res_game["best_template"], "M1")
+
+    def test_hybrid_persona_blocks_direct_send_and_locks_same_persona_base(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base_dir = root / "base_resumes"
+            out_dir = root / "04_outputs"
+            base_dir.mkdir()
+            out_dir.mkdir()
+
+            for tid, persona_code, doms in (
+                ("M1", "A", ["Agent/AI平台"]),
+                ("M2", "B", ["CRM/企服/SaaS", "ERP/供应链/物流"]),
+                ("M3", "C", ["AIGC/多模态", "社交/文娱/游戏"]),
+            ):
+                payload = {
+                    "target_role": f"{tid}_role",
+                    "work_experiences": [
+                        {
+                            "company": "示例科技",
+                            "role": "AI产品经理",
+                            "period": "2022-2026",
+                            "bullets": [
+                                "主导大模型 Agent Workflow、RAG 知识库、多模态 AIGC 与 SaaS 商业化 0-1落地，提升 DAU增长 与批量提效"
+                            ],
+                        }
+                    ],
+                    "project_experiences": [],
+                }
+                (base_dir / f"{tid}.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+            manifest = {
+                "masters": {
+                    "M1": {"json_path": "M1.json", "persona": "A", "short_label": "M1·平台提效", "domains": ["Agent/AI平台"]},
+                    "M2": {"json_path": "M2.json", "persona": "B", "short_label": "M2·垂直行业", "domains": ["ERP/供应链/物流"]},
+                    "M3": {"json_path": "M3.json", "persona": "C", "short_label": "M3·C端增长", "domains": ["AIGC/多模态"]},
+                }
+            }
+            (base_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            pool = module.matcher.load_base_candidates(base_resumes_dir=base_dir, outputs_dir=out_dir)
+
+            # 1. C-end marketing role at a logistics company: even though M2 owns 'ERP/供应链/物流', patch base MUST lock to M3!
+            c_in_logistics = module.evaluate_job_match(
+                {"job_id": "log_c_1", "title": "C端AI营销与短视频AIGC产品经理", "company_industry": "快递"},
+                {
+                    "job_id": "log_c_1",
+                    "jd": "岗位职责：面向个人消费者与内容创作者打造消费级多模态视频生成与社交裂变 App，提升 DAU、次留与会员订阅转化。",
+                },
+                base_pool=pool,
+            )
+            self.assertEqual(c_in_logistics["persona"]["primary"], "C")
+            self.assertEqual(c_in_logistics["best_template"], "M3")
+            self.assertTrue(c_in_logistics["recommended_base"].endswith("M3.json"))
+
+            # 2. Hybrid B+C role (merchant SaaS + AIGC landing page creative) -> must NOT be DIRECT_SEND even with high score
+            hyb_job = {"job_id": "hyb_bc_1", "title": "AI产品经理（商家落地页生成Agent）", "company_industry": "互联网"}
+            hyb_det = {
+                "job_id": "hyb_bc_1",
+                "jd": (
+                    "岗位职责：面向跨境独立站商家与企业客户打造标准化 SaaS 营销工具，"
+                    "利用多模态 AIGC 图像生成与短视频混剪产出高审美落地页，优化投放 ROI、CTR 与付费转化率。"
+                ),
+            }
+            res_hyb = module.evaluate_job_match(hyb_job, hyb_det, base_pool=pool)
+            if res_hyb["persona"]["mode"] == "hybrid":
+                self.assertNotEqual(res_hyb["route_tier"], "DIRECT_SEND")
+            self.assertGreaterEqual(res_hyb["score"], 65)
+            self.assertTrue(res_hyb["recommended_base"].endswith(f"{res_hyb['best_template']}.json"))
+
+    def test_industry_years_barrier_and_overseas_hard_gate(self):
+        module = load_viewer_module()
+        # 1. Strict >=3 years foreign vertical experience -> triggers INDUSTRY_YEARS_BARRIER & caps <= 79
+        strict_fin = module.evaluate_job_match(
+            {"job_id": "fin_strict", "title": "金融AI产品经理", "company_industry": "互联网金融"},
+            {
+                "job_id": "fin_strict",
+                "jd": "岗位职责：负责银行信贷 Agent Workflow 与知识库建设。\n任职要求：5年以上金融行业经验，熟悉信贷业务流程。",
+            },
+        )
+        self.assertTrue(any("异质行业年限门槛" in h for h in strict_fin["hard_fails"]))
+        self.assertLessEqual(strict_fin["score"], 79)
+        self.assertNotEqual(strict_fin["route_tier"], "DIRECT_SEND")
+
+        # 2. OR-clause fallback to B2B/SaaS exempts INDUSTRY_YEARS_BARRIER
+        or_exempt = module.evaluate_job_match(
+            {"job_id": "fin_or", "title": "企业AI产品经理", "company_industry": "计算机软件"},
+            {
+                "job_id": "fin_or",
+                "jd": "岗位职责：负责企业客户智能客服 Agent Workflow 与 RAG 知识库。\n任职要求：3年以上供应链或B端SaaS产品经验。",
+            },
+        )
+        self.assertFalse(any("异质行业年限门槛" in h for h in or_exempt["hard_fails"]))
+
+        # 3. Hard overseas operations / English working language -> unpatchable overseas_hard & caps <= 79
+        ov_hard = module.evaluate_job_match(
+            {"job_id": "ov_1", "title": "海外C端AI产品经理", "company_industry": "互联网"},
+            {
+                "job_id": "ov_1",
+                "jd": "岗位职责：负责消费级多模态 AIGC 产品规划与 DAU 增长。\n任职要求：具备海外市场增长经验，英语可作为工作语言流利沟通。",
+            },
+        )
+        self.assertIn("overseas_hard", ov_hard["persona"]["unpatchable_modules"])
+        self.assertLessEqual(ov_hard["score"], 79)
+        self.assertNotEqual(ov_hard["route_tier"], "DIRECT_SEND")
+
+    def test_persona_override_annotation_api_and_extension_zero_innerhtml(self):
+        module = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res_dir = root / "job-result"
+            out_dir = root / "04_outputs"
+            base_dir = root / "base_resumes"
+            res_dir.mkdir()
+            out_dir.mkdir()
+            base_dir.mkdir()
+
+            jobs = [{"job_id": "ov_job_1", "title": "AI产品经理", "boss_name": "测试企服", "company_industry": "企业服务"}]
+            details = [{"job_id": "ov_job_1", "jd": "岗位职责：负责 B端 SaaS 客户 CRM 智能体规划与商业化落地。"}]
+            (res_dir / "boss_jobs_20261214_1000.json").write_text(
+                json.dumps({"keyword": "AI", "city": "深圳", "jobs": jobs}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (res_dir / "boss_details_20261214_1000.json").write_text(
+                json.dumps(details, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            server = module.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(res_dir),
+                output_dir=str(out_dir),
+                base_resumes_dir=str(base_dir),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            try:
+                # Default routes to B (M2)
+                with urlopen(f"http://127.0.0.1:{port}/api/data?jobs=boss_jobs_20261214_1000.json", timeout=5) as r0:
+                    d0 = json.loads(r0.read().decode("utf-8"))
+                self.assertEqual(d0["matches"]["ov_job_1"]["persona"]["primary"], "B")
+                self.assertEqual(d0["matches"]["ov_job_1"]["best_template"], "M2")
+
+                # Persist persona_override="A", applied_template="M1", status="已约面"
+                ann_req = Request(
+                    f"http://127.0.0.1:{port}/api/annotations",
+                    data=json.dumps(
+                        {
+                            "key": "ov_job_1",
+                            "persona_override": "A",
+                            "applied_template": "M1",
+                            "status": "已约面",
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urlopen(ann_req, timeout=5) as ra:
+                    ann_res = json.loads(ra.read().decode("utf-8"))
+                self.assertEqual(ann_res["item"]["persona_override"], "A")
+                self.assertEqual(ann_res["item"]["applied_template"], "M1")
+                self.assertEqual(ann_res["item"]["status"], "已约面")
+
+                # Reload /api/data -> override locks persona to A and template to M1
+                with urlopen(f"http://127.0.0.1:{port}/api/data?jobs=boss_jobs_20261214_1000.json", timeout=5) as r1:
+                    d1 = json.loads(r1.read().decode("utf-8"))
+                self.assertEqual(d1["matches"]["ov_job_1"]["persona"]["primary"], "A")
+                self.assertEqual(d1["matches"]["ov_job_1"]["persona"]["override"], "A")
+                self.assertEqual(d1["matches"]["ov_job_1"]["best_template"], "M1")
+
+                # /api/master-greetings exposes single-source-of-truth template_labels & persona_labels
+                with urlopen(f"http://127.0.0.1:{port}/api/master-greetings", timeout=5) as rg:
+                    g_data = json.loads(rg.read().decode("utf-8"))
+                self.assertIn("template_labels", g_data)
+                self.assertIn("persona_labels", g_data)
+                self.assertEqual(g_data["by_id"]["M1"]["persona"], "A")
+                self.assertEqual(g_data["by_id"]["M2"]["persona"], "B")
+                self.assertEqual(g_data["by_id"]["M3"]["persona"], "C")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        ext_dir = ROOT_PATH.parent / "browser-extension"
+        if ext_dir.is_dir():
+            for js_file in ext_dir.glob("*.js"):
+                src = js_file.read_text(encoding="utf-8")
+                self.assertNotIn("innerHTML", src, f"Forbidden innerHTML found in {js_file.name}")
 
 
 if __name__ == "__main__":
