@@ -216,21 +216,25 @@ tbody tr:hover td {
   white-space: nowrap;
 }
 
+.tier-优,
 .tier-A {
   background: #dcfce7;
   color: #166534;
 }
 
+.tier-良,
 .tier-B {
   background: var(--accent-teal-soft);
   color: var(--accent-teal-hover);
 }
 
+.tier-中,
 .tier-C {
   background: var(--accent-amber-soft);
   color: var(--accent-amber);
 }
 
+.tier-差,
 .tier-D {
   background: var(--accent-coral-soft);
   color: var(--accent-coral);

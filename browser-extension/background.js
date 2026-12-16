@@ -45,9 +45,9 @@ async function getServerOrigin() {
   return DEFAULT_SERVER_ORIGIN;
 }
 
-async function fetchJsonWithTimeout(url, options = {}) {
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(url, { ...options, signal: controller.signal, cache: "no-store" });
     const data = await resp.json().catch(() => ({}));
@@ -112,6 +112,90 @@ async function requestSaveExtensionJob(payload) {
     headers: { "Content-Type": "application/json; charset=utf-8" },
     body: JSON.stringify(payload || {}),
   });
+}
+
+async function requestInterviewMasters() {
+  const origin = await getServerOrigin();
+  return fetchJsonWithTimeout(`${origin}/api/interview-masters`, { method: "GET" });
+}
+
+async function requestSaveInterviewCustomIntro(payload) {
+  const origin = await getServerOrigin();
+  return fetchJsonWithTimeout(`${origin}/api/interview-custom-intro`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+async function requestJobOutputArtifacts(jobId, dirName = "") {
+  const origin = await getServerOrigin();
+  const params = new URLSearchParams();
+  if (jobId) params.set("job_id", String(jobId));
+  if (dirName) params.set("dir_name", String(dirName));
+  return fetchJsonWithTimeout(`${origin}/api/output-artifacts?${params.toString()}`, { method: "GET" });
+}
+
+function queryBossJobUrlsInWindow(windowId) {
+  return new Promise((resolve) => {
+    if (!chrome.tabs || !chrome.tabs.query) {
+      resolve([]);
+      return;
+    }
+    const q = typeof windowId === "number" ? { windowId } : { currentWindow: true };
+    chrome.tabs.query(q, (tabs) => {
+      const urls = [];
+      const seen = new Set();
+      for (const t of tabs || []) {
+        const u = String((t && t.url) || "").trim();
+        if (/^https?:\/\/(?:www\.)?zhipin\.com\/job_detail\/[A-Za-z0-9~_-]+\.html/i.test(u) && !seen.has(u)) {
+          seen.add(u);
+          urls.push(u);
+        }
+      }
+      resolve(urls);
+    });
+  });
+}
+
+async function requestBatchGreetPreview(payload) {
+  const origin = await getServerOrigin();
+  return fetchJsonWithTimeout(
+    `${origin}/api/batch-greet/preview`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(payload || {}),
+    },
+    18000
+  );
+}
+
+async function requestBatchGreetStart(payload) {
+  const origin = await getServerOrigin();
+  return fetchJsonWithTimeout(
+    `${origin}/api/batch-greet/start`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(payload || {}),
+    },
+    10000
+  );
+}
+
+async function requestBatchGreetStop() {
+  const origin = await getServerOrigin();
+  return fetchJsonWithTimeout(`${origin}/api/batch-greet/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({}),
+  });
+}
+
+async function requestBatchGreetStatus() {
+  const origin = await getServerOrigin();
+  return fetchJsonWithTimeout(`${origin}/api/batch-greet/status`, { method: "GET" });
 }
 
 const SEVERE_SIGNAL_FLAGS = new Set([
@@ -326,6 +410,65 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     requestSaveExtensionJob(message.payload)
       .then((data) => sendResponse({ ok: true, data }))
       .catch((err) => sendResponse({ ok: false, error: err.message || "保存到本地池失败" }));
+    return true;
+  }
+
+  if (message.type === "GET_INTERVIEW_MASTERS") {
+    requestInterviewMasters()
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || "读取面试母版失败" }));
+    return true;
+  }
+
+  if (message.type === "SAVE_INTERVIEW_CUSTOM_INTRO") {
+    requestSaveInterviewCustomIntro(message.payload)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || "保存自定义面试内容失败" }));
+    return true;
+  }
+
+  if (message.type === "GET_JOB_OUTPUT_ARTIFACTS") {
+    requestJobOutputArtifacts(message.jobId, message.dirName)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || "读取岗位产物失败" }));
+    return true;
+  }
+
+  if (message.type === "BATCH_GREET_PREVIEW") {
+    queryBossJobUrlsInWindow(message.windowId)
+      .then((urls) =>
+        requestBatchGreetPreview({
+          ...(message.payload || {}),
+          target_urls: urls,
+        }).then((data) => sendResponse({ ok: true, data, windowUrlsCount: urls.length }))
+      )
+      .catch((err) => sendResponse({ ok: false, error: err.message || "扫描岗位标签页失败" }));
+    return true;
+  }
+
+  if (message.type === "BATCH_GREET_START") {
+    queryBossJobUrlsInWindow(message.windowId)
+      .then((urls) =>
+        requestBatchGreetStart({
+          ...(message.payload || {}),
+          target_urls: urls,
+        }).then((data) => sendResponse({ ok: true, data }))
+      )
+      .catch((err) => sendResponse({ ok: false, error: err.message || "启动自动打招呼失败" }));
+    return true;
+  }
+
+  if (message.type === "BATCH_GREET_STOP") {
+    requestBatchGreetStop()
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || "停止自动打招呼失败" }));
+    return true;
+  }
+
+  if (message.type === "BATCH_GREET_STATUS") {
+    requestBatchGreetStatus()
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || "查询自动打招呼状态失败" }));
     return true;
   }
 

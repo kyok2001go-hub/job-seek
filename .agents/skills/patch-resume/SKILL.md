@@ -35,7 +35,7 @@ description: "V3.2 两阶段画像路由、增量复用微调与母版五件套�
 2. 运行 `score_resume_match.py --gap-brief <job_id> --out "<输出目录>"`。
 3. 读取 `<输出目录>/gap_brief.json` 与 `resume_studio/02_career_base/guardrails.md`：
    - 若命中 **≥ 2 项 Hard Fail**（`C` 级），提示原因并询问是否继续；
-   - 否则结合 `best_template` 与 `jd_digest`，按 `tailor-resume` 前 18 字/猎头分流规范生成 `<输出目录>/boss_greeting.txt`。
+   - 否则结合 `best_template` 与 `jd_digest`，按 `tailor-resume` 前 18 字/猎头分流与统一自然邀约结尾规范（全部风格均以“可以聊聊吗？/可以沟通一下吗？”等结尾）生成 `<输出目录>/boss_greeting.txt`。
 4. 向用户提示可直接上传推荐的 `M1/M2/M3` 母版 PDF，并附上 `boss_greeting.txt` 话术。
 
 ---
@@ -55,7 +55,7 @@ description: "V3.2 两阶段画像路由、增量复用微调与母版五件套�
 
 ### Step 2：仅生成局部 `patch_ops.json`、`boss_greeting.txt` 与 10–15 行 `patch_note.md`
 1. **锁定原条红线、底稿骨架优先与柔性表达参考（V2.9.2）**：
-   - 默认保留底稿 ≥ 70%–80% 的 Bullet 逐字不动，仅对 `summary`（可选微调，**不强加 1 行全局定位总述**）及 `2–3` 条标注 `PATCH_CANDIDATE` 的低匹配 Bullet 产出替换/增删指令；
+   - 默认保留底稿 ≥ 70%–80% 的 Bullet 逐字不动，仅对 `summary`（底稿已含全部 5 家公司的一句话业务与职责概述，混合岗/跨画像场景可优先通过 `replace_summary` 轻量调整近两段定位锚点，保持 25–65 字）及 `2–3` 条标注 `PATCH_CANDIDATE` 的低匹配 Bullet 产出替换/增删指令；
    - 若 `gap_brief.json` 的 `work_facts_hints[]` 提供了命中卡片的 **`canonical_draft`（标准底稿）**、**`overview_excerpt`（L1.5 概述）** 与 **`tuning_notes`（微调说明）**，新增/改写条目须以 `canonical_draft` 为骨架（锁定 `≥ 70%–85%` 原文与大白话语义）做局部锚点嵌入；
    - **柔性表达参考边界（V2.9.2）**：仅对上述 `2–3` 条 `PATCH_CANDIDATE` 微调时，可柔性参考 `resume_studio/03_prompts/简历表达方法.md`（同段句式防撞车、PM 高辨识度动词与标点省词法、5 维量化与去黑话对照）；必须**单次隐式润色直出** `patch_ops.json`（不输出多轮草稿），所有数字 100% 源自已核验事实（严禁套用例句补造基线或泄露 `needs_proof`），严禁借润色之名触碰锁定的其余 `70%–80%` 原条；
    - **底稿友好门禁裁决（V2.9.4）**：`audit_resume.py` 默认窗口已放宽至 L1 `45–150 字` / L2 `≤130 字` / Project `≤150 字` / 总字数 `2100`；Hard Fail（含 `MISSING_REQUIRED_EMPLOYER` / `EMPTY_EMPLOYER_BULLETS` / `RECENT_EMPLOYER_TOO_FEW_BULLETS` 时间线与近两段硬拦截）必清零，若新增/复用条目源自定稿 `canonical_draft` 的轻微长度或动词数 Warning，不强迫破坏性改写，仅在 `assemble_resume.py --max-pages 3` 实测超过 3 页时温和压缩；
@@ -122,7 +122,7 @@ description: "V3.2 两阶段画像路由、增量复用微调与母版五件套�
 ```
 *(若 `is_headhunter_hint` 为 `true`，追加 `--is-headhunter`；若退出码为 `2`，仅重修报错的 `ops` 条目后重跑，锁定其余条款不变。)*
 
-### Step 4：静默导出 2–3 页短名 PDF 与收尾汇报
+### Step 4：静默导出 2–3 页短名 PDF、单图长图与收尾汇报
 ```powershell
 .\resume_studio\.venv\Scripts\python.exe .\resume_studio\scripts\assemble_resume.py `
   --input "<输出目录>\tailored_experience.json" `
@@ -133,7 +133,7 @@ description: "V3.2 两阶段画像路由、增量复用微调与母版五件套�
   --verify-keywords "<Core Anchor 逗号列表>" `
   --max-pages 3 --strict-ats --json-result
 ```
-*(2 页优先、3 页合法交付：实测 `page_count <= 2` 直接交付；实测 `page_count == 3` 合法放行并提示可手动微调 `.docx` 缩为 2 页；仅 `> 3` 页启动不破前两段 ≥ 4 条底线的温和压缩。)* 更新 `patch_note.md` 最后一行的门禁与 PDF 实测结果，向用户汇报复用底稿来源、锁定率、改动摘要、PDF 链接与 `boss_greeting.txt`。
+*(自动同步生成同目录同名保留原样分页的长图 `.png` 便于直接发给 HR；2 页优先、3 页合法交付：实测 `page_count <= 2` 直接交付；实测 `page_count == 3` 合法放行并提示可手动微调 `.docx` 缩为 2 页；仅 `> 3` 页启动不破前两段 ≥ 4 条底线的温和压缩。**反寡行排版规则**：检查 JSON 结果中的 `widow_lines`（任一段落末行有效字数 `< 4` 字），若非空须对对应条目局部精简 2–5 字并重跑审计与导出，直至 `widow_lines` 清零。)* 更新 `patch_note.md` 最后一行的门禁与 PDF 实测结果，向用户汇报复用底稿来源、锁定率、改动摘要、PDF / PNG 链接与 `boss_greeting.txt`。
 
 ---
 
@@ -143,7 +143,7 @@ description: "V3.2 两阶段画像路由、增量复用微调与母版五件套�
 
 1. **生成/更新三套市场画像母版与同步通用打招呼话术**：
    - 严格对齐 `M1 ↔ A·企业AI平台与提效`、`M2 ↔ B·行业垂直AI与SaaS`、`M3 ↔ C·C端AI与AIGC增长` 的画像定位与专属 `header_tagline`，基于最新版 `focus_highlights.md`、`work_facts.md`、`guardrails.md`（必须保留全部 5 家雇主，近两段电巢、小鹅通各 **≥ 4 条**、早期 3 家各 **≥ 1 条**非空 Bullet；严禁伪造雇主内部 IT/OA 系统或强塞虚构出海商业工龄）与 `简历表达方法.md` 更新 `.json` 与 `.md`；
-   - **默认同步刷新对应的 `M*_greeting.txt`**（**严禁覆盖用户自定义话术文件 `custom_greetings.json`**）：提炼新版母版 Top 2 硬成果与赛道锚点，按 4 区块（`【风格 A：业务成果直给版】`、`【风格 B：专业简练破冰版】`、`【风格 C：猎头硬指标快筛版】`、`【BOSS 关键词标签参考】`）重写 `M*_greeting.txt`（零占位符、前 18 字禁寒暄、0 脱敏客户名/未实操词泄露）；
+   - **默认同步刷新对应的 `M*_greeting.txt`**（**严禁覆盖用户自定义话术文件 `custom_greetings.json`**）：提炼新版母版 Top 2 硬成果与赛道锚点，按 4 区块（`【风格 A：业务成果直给版】`、`【风格 B：专业简练破冰版】`、`【风格 C：猎头硬指标快筛版】`、`【BOSS 关键词标签参考】`）重写 `M*_greeting.txt`（零占位符、前 18 字禁寒暄、全部风格统一以“可以聊聊吗？/可以沟通一下吗？”等轻量邀约问句结尾、0 脱敏客户名/未实操词泄露）；
    - **人工手改保护**：若用户在指令中明确说明**「保留现有招呼语」**，则跳过覆盖对应的 `M*_greeting.txt`。
 2. **联合硬门禁校验（必须同时传入 `--greeting`）**：
    ```powershell

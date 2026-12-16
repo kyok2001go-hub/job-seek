@@ -19,6 +19,22 @@
       </div>
     </header>
 
+    <!-- V3.3.1 批量自动打招呼控制条 -->
+    <section class="sp-card sp-bgreet-card" id="batchGreetCard">
+      <div class="sp-bgreet-bar">
+        <div class="sp-bgreet-head-left">
+          <span class="sp-bgreet-title">批量自动打招呼</span>
+          <span class="sp-bgreet-badge" id="batchGreetBadge" style="display:none;"></span>
+        </div>
+        <div class="sp-bgreet-actions">
+          <button type="button" class="sp-btn sp-btn-xs" id="toggleBatchGreetPanelBtn" style="display:none;">收起</button>
+          <button type="button" class="sp-btn sp-btn-xs sp-btn-primary" id="startBatchGreetBtn">▶ 开始自动打招呼</button>
+          <button type="button" class="sp-btn sp-btn-xs sp-btn-danger" id="stopBatchGreetBtn" style="display:none;">⏹ 停止自动打招呼</button>
+        </div>
+      </div>
+      <div class="sp-bgreet-panel" id="batchGreetPanel" style="display:none;"></div>
+    </section>
+
     <!-- 离线启动提示 -->
     <section class="sp-card sp-offline-card" id="offlineCard" style="display:none;">
       <div class="sp-offline-title">未连接到本地评分引擎（127.0.0.1:8765）</div>
@@ -50,21 +66,38 @@
         <div class="sp-domain-tags" id="domainTags"></div>
       </section>
 
-      <section class="sp-card sp-match-card">
-        <div class="sp-match-top">
-          <div class="sp-match-rec" id="matchRecTpl"></div>
-          <span class="sp-tier-badge" id="matchTierBadge"></span>
-        </div>
-        <div class="sp-reason-line" id="matchReason"></div>
+      <div class="sp-main-tabs" id="mainTabs" role="tablist">
+        <button type="button" class="sp-main-tab is-active" id="mainTabMatch" role="tab" aria-selected="true">简历母版匹配</button>
+        <button type="button" class="sp-main-tab" id="mainTabInterview" role="tab" aria-selected="false">面试准备</button>
+      </div>
 
-        <div class="sp-tpl-grid" id="tplGrid"></div>
-        <div class="sp-dim-line" id="dimLine"></div>
+      <div class="sp-tab-pane" id="matchTabPane">
+        <section class="sp-card sp-match-card">
+          <div class="sp-match-top">
+            <div class="sp-match-rec" id="matchRecTpl"></div>
+            <span class="sp-tier-badge" id="matchTierBadge"></span>
+          </div>
+          <div class="sp-reason-line" id="matchReason"></div>
 
-        <div class="sp-hardfail-box" id="hardFailBox" style="display:none;"></div>
+          <div class="sp-tpl-grid" id="tplGrid"></div>
+          <div class="sp-dim-line" id="dimLine"></div>
 
-        <div class="sp-meta-lines" id="matchMetaLines"></div>
+          <div class="sp-hardfail-box" id="hardFailBox" style="display:none;"></div>
 
-        <!-- V3.0.1 / V3.0.2 本地收录与沟通记账操作条 -->
+          <div class="sp-meta-lines" id="matchMetaLines"></div>
+        </section>
+
+        <section class="sp-card sp-greeting-card">
+          <div class="sp-greeting-head">
+            <span class="sp-section-title">母版打招呼话术</span>
+            <button type="button" class="sp-btn sp-btn-xs" id="openMasterDirBtn">打开母版目录</button>
+          </div>
+          <div class="sp-greeting-tabs" id="greetingTabs" role="tablist"></div>
+          <div class="sp-stale-warn" id="greetingStaleWarn" style="display:none;"></div>
+          <div class="sp-greeting-list" id="greetingList"></div>
+        </section>
+
+        <!-- V3.0.1 / V3.0.2 底部悬浮操作栏（仅简历母版匹配 Tab 展示） -->
         <div class="sp-save-bar" id="saveBar">
           <div class="sp-save-row">
             <button type="button" class="sp-btn sp-btn-sm sp-btn-primary sp-save-btn" id="saveJobBtn">💾 保存到本地池</button>
@@ -84,17 +117,11 @@
             <button type="button" class="sp-btn sp-btn-xs" id="copyFullCmdBtn">复制全定制指令</button>
           </div>
         </div>
-      </section>
+      </div>
 
-      <section class="sp-card sp-greeting-card">
-        <div class="sp-greeting-head">
-          <span class="sp-section-title">母版打招呼话术</span>
-          <button type="button" class="sp-btn sp-btn-xs" id="openMasterDirBtn">打开母版目录</button>
-        </div>
-        <div class="sp-greeting-tabs" id="greetingTabs" role="tablist"></div>
-        <div class="sp-stale-warn" id="greetingStaleWarn" style="display:none;"></div>
-        <div class="sp-greeting-list" id="greetingList"></div>
-      </section>
+      <div class="sp-tab-pane" id="interviewTabPane" style="display:none;">
+        <section class="sp-card sp-interview-card" id="interviewPane"></section>
+      </div>
     </main>
 
     <!-- 手动兜底速评 -->

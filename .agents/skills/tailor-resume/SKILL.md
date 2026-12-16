@@ -60,7 +60,7 @@ description: "阶段二~四日常简历定制主工作区 Skill（V3.2）：按 
    - **L2（P1 场景补位池）**：按 JD 偏科诉求从 P1 补充 1–2 条；
    - **L3（未入表 / 未标兜底池）**：仅当 P0 + P1 均无法覆盖某项关键 `Core Anchor` 时，再从 `UNRANKED` 卡片或 `work_facts.md` 补充合适事实；
    - **L4（P2 早期时间线保底池）**：全部 5 家雇主必须全量保留（且最近两份工作电巢、小鹅通各 **≥ 4 条**非空工作经历）；早期 3 家在非核心岗或版面紧凑时压缩为 **1 条 ≤60 字极简表述**，**严禁整段省略或清空经历**；
-   - **底稿骨架优先 + 柔性表达参考（V2.9.2）**：选中卡片若含 `标准底稿`，**锁定 `≥ 70%–85%` 原文骨架与大白话语义不动**，仅在 `15%–30%` 微调扩写（嵌入 JD `Core Anchor` 或依 L1.5 `对应内容概述` 补齐细节）、同段句式混排防撞车、替换弱词/冗余连词与去黑话时柔性参考 `resume_studio/03_prompts/简历表达方法.md`；要求**单次隐式润色直出终稿**（严禁输出多轮草稿），5 维量化严守事实库零造数，且**维持原 `summary` 规则（不新增 1 行全局定位总述）**。
+   - **底稿骨架优先 + 柔性表达参考（V2.9.2）**：选中卡片若含 `标准底稿`，**锁定 `≥ 70%–85%` 原文骨架与大白话语义不动**，仅在 `15%–30%` 微调扩写（嵌入 JD `Core Anchor` 或依 L1.5 `对应内容概述` 补齐细节）、同段句式混排防撞车、替换弱词/冗余连词与去黑话时柔性参考 `resume_studio/03_prompts/简历表达方法.md`；要求**单次隐式润色直出终稿**（严禁输出多轮草稿），5 维量化严守事实库零造数；**全部 5 家工作经历开头均须填写 1 句职责概述（`summary`，25–65 字，上限 75 字），交代所负责业务产品与职责边界并与目标 `A/B/C` 画像定位对齐**（由 `assemble_resume.py` 渲染为正文色无项目符号短句，不与下方 Bullet 重复项目细节）。
 3. 执行 **首屏黄金 70%–75% 权重倾斜 & 反双事拼盘聚焦改写**：
    - 核心段控在 **4–7 条**（允许 `4–8 条`；L1 单事建议 `50–125 字`，硬窗 **`45–150 字`**；L2 **`45–130 字`**；Project **`≤ 150 字`**；全篇总字数预算上调至 `2100`），宁拆两条单讲，绝不为了凑字数硬拼第二件事；
    - **反抽象、反拼盘与去堆词自然表达铁律（V3.2.1）**：禁用纯抽象冒号前缀，严格 **一卡一事**（严禁分号拼接两项独立交付或 `A 与 B` 硬拼）；**严禁 `大模型（LLM）/工作流（Workflow）/从0到1（0-1）` 等中英括号注音，严禁单短句连词空心堆砌 ≥ 3 类技术词（技术词必须下沉绑定具体业务机制），单句功能枚举 ≤ 4 项，严禁生造 `参考源强约束`/`多营期串扰`/`贯穿…闭环`/`AIGC智能文档对话`/`多租户权限数据隔离` 等晦涩或硬贴标签表达**；用大白话讲清“做成什么 + 为什么这样取舍”；
@@ -68,7 +68,7 @@ description: "阶段二~四日常简历定制主工作区 Skill（V3.2）：按 
 4. 在 `<输出目录>` 写入：
    - `tailored_experience.json`（标准 Schema，支持可选顶层 `"header_tagline"` 动态定位语与 `"persona"` 标记，供 `audit_resume.py` 与 `assemble_resume.py` 消费）
    - `tailored_experience.md`（人类可读版本）
-   - `boss_greeting.txt`（遵循 **前 18 字硬卖点直出 + 成果迁移槽位 + `is_headhunter_hint` 自动分流 + 去 AI 味清单** + 在线微简历同步词包）
+   - `boss_greeting.txt`（遵循 **前 18 字硬卖点直出 + 成果迁移槽位 + `is_headhunter_hint` 自动分流 + 统一以“可以聊聊吗？/可以沟通一下吗？”等自然邀约问句结尾 + 去 AI 味清单** + 在线微简历同步词包）
 
 ### Step 4：阶段四「双轨门禁审计与面试联动闭环」（按需加载 `references/audit-gate.md`）
 1. 读取 [references/audit-gate.md](references/audit-gate.md)。
@@ -90,7 +90,7 @@ description: "阶段二~四日常简历定制主工作区 Skill（V3.2）：按 
 4. 回填完善 `match_analysis.md` **第 4 节**：「LLM 语义与 5 秒可读性结论 + `audit_resume.py` 与 PDF/ATS 实测摘要 + Top 3–5 可见 Grooming 四列改动对照表（每条需带 `[P0重点] / [P1补位] / [未标兜底] / [P2基线]` 来源标签） + 定向反哺补采提醒」。**日常投递期不再提前生成长篇口述 STAR 与三轮追问卡**（收到面试邀约后再按 `<job_id>` 按需生成 `interview_prep.md`）。
 
 ### Step 5：注入 Word 模板、静默导出 2–3 页 PDF 与 ATS 文本层校验闭环
-1. 调用 `assemble_resume.py`（当前 `resume_template.docx` 优先 2 页紧凑排布，**V2.9.4 起默认 `--max-pages 3 --strict-ats` 放行 3 页内合法交付**；传入 `--output-dir --company --role` 自动从模板头部提取姓名并按 `<姓名>_<公司(≤7字)>_<岗位(≤7字)>.docx/.pdf` 命名，公司与岗位超 7 字以 `…` 截断，导出后自动用 `pymupdf` 抽检 PDF 文本层）：
+1. 调用 `assemble_resume.py`（当前 `resume_template.docx` 优先 2 页紧凑排布，**V2.9.4 起默认 `--max-pages 3 --strict-ats` 放行 3 页内合法交付**；传入 `--output-dir --company --role` 自动从模板头部提取姓名并按 `<姓名>_<公司(≤7字)>_<岗位(≤7字)>.docx/.pdf/.png` 命名，公司与岗位超 7 字以 `…` 截断，导出后自动用 `pymupdf` 抽检 PDF 文本层与寡行，并同步拼接输出 1 张保留原样分页的单图长图 `.png` 便于发给 HR）：
    ```powershell
    .\resume_studio\.venv\Scripts\python.exe .\resume_studio\scripts\assemble_resume.py `
      --input "<输出目录>\tailored_experience.json" `
@@ -102,8 +102,9 @@ description: "阶段二~四日常简历定制主工作区 Skill（V3.2）：按 
      --max-pages 3 --strict-ats --json-result
    ```
    - **2 页优先、3 页合法交付**：实测 `page_count <= 2` 直接汇报完成；实测 `page_count == 3` 同样合法放行交付，并在汇报中提示「实测 3 页（已按 V2.9.4 放行），如需紧凑 2 页可在 `.docx` 中手动微调」。
-2. **超页与 ATS 异常自愈闭环（仅 `page_count > 3` 触发）**：
-   - 若返回退出码 `2`（`over_page: true`），按 `length-control.md` **锁定 L1 完整 STAR 与 `Core Anchor` 词**，仅对优先级压缩区执行 1 轮温和压缩并输出 `changes` 摘要，重跑 `audit_resume.py` 与 `assemble_resume.py`；若仍超页则触发 **门禁 #3** 请用户拍板删减项；
+2. **超页、寡行与 ATS 异常自愈闭环**：
+   - **反寡行排版规则**：检查 `assemble_resume.py` 返回的 `widow_lines`（任一段落末行有效字符 `< 4` 字）；若非空，立即对对应条目局部精简 2–5 字（保留核心事实与量化数据），重跑 `audit_resume.py` 与 `assemble_resume.py` 直至 `widow_lines` 清零；
+   - 若返回退出码 `2`（`over_page: true`，`page_count > 3`），按 `length-control.md` **锁定 L1 完整 STAR 与 `Core Anchor` 词**，仅对优先级压缩区执行 1 轮温和压缩并输出 `changes` 摘要，重跑 `audit_resume.py` 与 `assemble_resume.py`；若仍超页则触发 **门禁 #3** 请用户拍板删减项；
    - 若返回退出码 `3`（`ats_check.ok: false`，PDF 文本层存在乱码或关键词断词），检查 `ats_check.missing_keywords_in_pdf` 定位断行词或格式并微调后重导。
 3. **切角增量沉淀与交付收尾**：
    - 仅当本次产出了**全新岗位族切角**或**显著更优表达**时，先查重再增量沉淀至 `reusable_angles.md`；

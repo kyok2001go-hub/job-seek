@@ -22,6 +22,7 @@
           </div>
         </div>
         <div class="dir-bar">
+          <button type="button" class="btn btn-sm" id="interviewIntroBtn" title="查看并演练 A/B/C 画像面试自我介绍、4词提纲与钩子追问树">🎤 面试自我介绍</button>
           <button type="button" class="btn btn-sm btn-primary" id="adhocScoreBtn" title="粘贴任意平台岗位 JD，即时计算 M1-M3 匹配度与招呼语">⚡ 即时 JD 速评</button>
           <span>数据目录</span>
           <span class="dir-path" id="resultDirText" title="">加载中...</span>
@@ -370,8 +371,9 @@
         <button type="button" class="modal-tab modal-tab-jump modal-tab-note" id="modalJumpNote" title="定位到我的备注">备注</button>
         <span class="modal-tab-divider" aria-hidden="true"></span>
         <button type="button" class="modal-tab" id="modalTabCompany" role="tab" aria-selected="false">公司介绍</button>
-        <button type="button" class="modal-tab" id="modalTabGreeting" role="tab" aria-selected="false" disabled>打招呼话术</button>
-        <button type="button" class="modal-tab" id="modalTabAnalysis" role="tab" aria-selected="false" disabled>匹配分析 &amp; 面试稿</button>
+        <button type="button" class="modal-tab" id="modalTabGreeting" role="tab" aria-selected="false" disabled hidden>打招呼话术</button>
+        <button type="button" class="modal-tab" id="modalTabAnalysis" role="tab" aria-selected="false" disabled hidden>匹配分析 &amp; 面试稿</button>
+        <button type="button" class="modal-tab" id="modalTabInterview" role="tab" aria-selected="false">面试准备</button>
       </div>
       <div class="modal-body" id="modalBody"></div>
     </div>
@@ -549,6 +551,35 @@
         <div class="modal-toolbar-group">
           <button type="button" class="btn btn-sm" id="masterGreetingCancelBtn">关闭</button>
           <button type="button" class="btn btn-sm btn-primary" id="masterGreetingCopyAllBtn">复制全部话术</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- V3.3 面试自我介绍与钩子追问树速查弹窗 -->
+  <div class="modal-backdrop note-modal-backdrop" id="interviewIntroModal" role="dialog" aria-modal="true" aria-labelledby="interviewIntroModalTitle">
+    <div class="modal-dialog interview-intro-dialog">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-wrap">
+            <h2 class="modal-title" id="interviewIntroModalTitle">🎤 面试自我介绍与追问弹药库（A / B / C）</h2>
+            <div class="note-modal-subtitle" id="interviewIntroModalSubtitle">按岗位画像切换 1/2/3 分钟口语稿、4 词脱稿提纲、轮次视角、钩子追问树与倒计时演练</div>
+          </div>
+          <div class="modal-toolbar-group">
+            <button type="button" class="btn btn-sm" id="interviewIntroCloseBtn" aria-label="关闭面试自我介绍弹窗">关闭 (Esc)</button>
+          </div>
+        </div>
+        <div class="master-greeting-tabs" id="interviewIntroTabs" role="tablist" aria-label="面试画像切换"></div>
+      </div>
+      <div class="modal-body master-greeting-body-wrap">
+        <div class="master-greeting-stale-banner" id="interviewIntroStaleBanner" style="display:none;"></div>
+        <div class="interview-intro-body" id="interviewIntroBody"></div>
+      </div>
+      <div class="note-modal-footer master-greeting-footer">
+        <span class="master-greeting-meta" id="interviewIntroMeta"></span>
+        <div class="modal-toolbar-group">
+          <button type="button" class="btn btn-sm" id="interviewIntroCancelBtn">关闭</button>
+          <button type="button" class="btn btn-sm btn-primary" id="interviewIntroCopyBtn">复制当前口语稿</button>
         </div>
       </div>
     </div>

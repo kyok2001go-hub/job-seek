@@ -27,12 +27,16 @@
   overflow: hidden;
 }
 
-#detailModal {
+#detailModal,
+#interviewIntroModal {
   padding: 0 20px;
   align-items: stretch;
 }
 
-#detailModal .modal-dialog {
+#detailModal .modal-dialog,
+#interviewIntroModal .modal-dialog {
+  width: 100%;
+  max-width: 920px;
   height: 100vh;
   height: 100dvh;
   max-height: 100vh;
@@ -145,6 +149,10 @@
   cursor: not-allowed;
 }
 
+.modal-tab[hidden] {
+  display: none;
+}
+
 .modal-tab-divider {
   width: 1px;
   height: 18px;
@@ -154,68 +162,77 @@
 }
 
 .modal-tab-jump {
-  border: 1px solid var(--border-hair);
-  background: var(--bg-surface);
+  border: 1px solid transparent;
+  background: transparent;
   font-size: 12.5px;
   padding: 5px 11px;
   font-variant-numeric: tabular-nums;
 }
 
 .modal-tab-jump:hover:not(:disabled) {
-  border-color: var(--border-strong);
+  background: #e9eff3;
+  border-color: transparent;
 }
 
+.modal-tab-signal.tier-优,
 .modal-tab-signal.tier-A {
-  background: #dcfce7;
-  border-color: #86efac;
+  background: transparent;
+  border-color: transparent;
   color: #166534;
 }
 
+.modal-tab-signal.tier-优:hover:not(:disabled),
 .modal-tab-signal.tier-A:hover:not(:disabled) {
-  background: #bbf7d0;
-  border-color: #4ade80;
+  background: #dcfce7;
+  border-color: transparent;
   color: #14532d;
 }
 
+.modal-tab-signal.tier-良,
 .modal-tab-signal.tier-B {
-  background: var(--accent-teal-soft);
-  border-color: #9ed4d4;
+  background: transparent;
+  border-color: transparent;
   color: var(--accent-teal-hover);
 }
 
+.modal-tab-signal.tier-良:hover:not(:disabled),
 .modal-tab-signal.tier-B:hover:not(:disabled) {
-  background: #cfecec;
-  border-color: #6abdbd;
+  background: var(--accent-teal-soft);
+  border-color: transparent;
   color: var(--accent-teal-hover);
 }
 
+.modal-tab-signal.tier-中,
 .modal-tab-signal.tier-C {
-  background: var(--accent-amber-soft);
-  border-color: #f6d58b;
+  background: transparent;
+  border-color: transparent;
   color: var(--accent-amber);
 }
 
+.modal-tab-signal.tier-中:hover:not(:disabled),
 .modal-tab-signal.tier-C:hover:not(:disabled) {
-  background: #fbe7b8;
-  border-color: #eab308;
+  background: var(--accent-amber-soft);
+  border-color: transparent;
   color: #78350f;
 }
 
+.modal-tab-signal.tier-差,
 .modal-tab-signal.tier-D {
-  background: var(--accent-coral-soft);
-  border-color: #f6cdc4;
+  background: transparent;
+  border-color: transparent;
   color: var(--accent-coral);
 }
 
+.modal-tab-signal.tier-差:hover:not(:disabled),
 .modal-tab-signal.tier-D:hover:not(:disabled) {
-  background: #fbd9d1;
-  border-color: #f19c8a;
+  background: var(--accent-coral-soft);
+  border-color: transparent;
   color: #991b1b;
 }
 
 .modal-tab-note.has-note {
-  background: var(--accent-teal-soft);
-  border-color: #9ed4d4;
+  background: transparent;
+  border-color: transparent;
   color: var(--accent-teal-hover);
 }
 
@@ -1438,21 +1455,25 @@ details.raw-fields-panel summary {
   font-weight: 700;
 }
 
+.adhoc-signal-pill.tier-优,
 .adhoc-signal-pill.tier-A {
   background: #dcfce7;
   color: #166534;
 }
 
+.adhoc-signal-pill.tier-良,
 .adhoc-signal-pill.tier-B {
   background: #dbeafe;
   color: #1d4ed8;
 }
 
+.adhoc-signal-pill.tier-中,
 .adhoc-signal-pill.tier-C {
   background: #fef3c7;
   color: #92400e;
 }
 
+.adhoc-signal-pill.tier-差,
 .adhoc-signal-pill.tier-D {
   background: #fee2e2;
   color: #991b1b;
@@ -1571,10 +1592,12 @@ details.raw-fields-panel summary {
   .modal-dialog {
     max-height: 94vh;
   }
-  #detailModal {
+  #detailModal,
+  #interviewIntroModal {
     padding: 0 8px;
   }
-  #detailModal .modal-dialog {
+  #detailModal .modal-dialog,
+  #interviewIntroModal .modal-dialog {
     height: 100vh;
     height: 100dvh;
     max-height: 100vh;
@@ -1583,6 +1606,256 @@ details.raw-fields-panel summary {
   .modal-header, .modal-body {
     padding: 14px;
   }
+}
+
+/* V3.3 面试自我介绍速查弹窗与详情面试准备 Tab */
+.interview-intro-dialog {
+  max-width: 920px;
+  width: 100%;
+}
+
+.interview-intro-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.interview-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.interview-seg-group {
+  display: inline-flex;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.interview-seg-btn {
+  border: none;
+  background: transparent;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.interview-seg-btn + .interview-seg-btn {
+  border-left: 1px solid #e2e8f0;
+}
+
+.interview-seg-btn.active {
+  background: var(--accent-teal);
+  color: #ffffff;
+}
+
+.interview-timer-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.interview-timer-clock {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+  background: #e2e8f0;
+  padding: 3px 8px;
+  border-radius: 6px;
+  min-width: 56px;
+  text-align: center;
+}
+
+.interview-timer-clock.is-over {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.interview-card {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.interview-card.is-custom {
+  border-color: #93c5fd;
+  background: #f8fbff;
+}
+
+.interview-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.interview-card-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.interview-script-text {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: #1e293b;
+  white-space: pre-wrap;
+}
+
+.interview-outline-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #0f172a;
+}
+
+.interview-edit-textarea {
+  min-height: 160px;
+}
+
+.interview-outline-textarea {
+  min-height: 112px;
+}
+
+.interview-sub-note {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.interview-avoid-line {
+  font-size: 12px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
+.interview-details-box,
+.interview-hook-details {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #f8fafc;
+}
+
+.interview-details-box > summary,
+.interview-hook-details > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.interview-round-row {
+  margin-top: 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #334155;
+}
+
+.interview-section-heading {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  margin-top: 2px;
+}
+
+.interview-hook-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.interview-insight-box {
+  background: #ecfeff;
+  border: 1px solid #a5f3fc;
+  color: #155e75;
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.interview-caliber-box {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.interview-qa-item {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+
+.interview-qa-q {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+  margin-bottom: 4px;
+}
+
+.interview-qa-a {
+  font-size: 12.5px;
+  color: #334155;
+  line-height: 1.6;
+}
+
+.interview-embedded-lib {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.interview-sub-tabs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.interview-sub-tabs {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.interview-copy-prep-cmd-btn {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.interview-outline-card {
+  background: #f8fafc;
+  border-color: #cbd5e1;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -16,6 +16,7 @@ from .annotations import batch_update_annotations, load_annotations, save_refres
 from .constants import (
     DEFAULT_BASE_RESUMES_DIR,
     DEFAULT_HOST,
+    DEFAULT_INTERVIEW_BASE_DIR,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_PORT,
     DEFAULT_RESULT_DIR,
@@ -37,13 +38,20 @@ from .matcher import evaluate_adhoc_jd
 from .outputs import (
     open_master_folder,
     open_output_folder,
+    read_interview_masters,
     read_master_greetings,
     read_output_artifacts,
+    save_custom_intro,
     save_master_custom_greeting,
     scan_output_directory,
 )
 from .saved_jobs import lookup_local_job_status, save_extension_job
 from .signals import evaluate_adhoc_signal
+
+try:
+    import boss_batch_greet as _batch_greet_mod
+except ImportError:
+    from .. import boss_batch_greet as _batch_greet_mod
 
 _html_provider = None
 
@@ -90,6 +98,7 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
         result_dir=DEFAULT_RESULT_DIR,
         output_dir=DEFAULT_OUTPUT_DIR,
         base_resumes_dir=DEFAULT_BASE_RESUMES_DIR,
+        interview_base_dir=DEFAULT_INTERVIEW_BASE_DIR,
         html_provider=None,
         web_dir=WEB_DIR,
         **kwargs,
@@ -97,6 +106,7 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
         self.result_dir = result_dir
         self.output_dir = output_dir
         self.base_resumes_dir = base_resumes_dir
+        self.interview_base_dir = interview_base_dir
         self.html_provider = html_provider
         self.web_dir = web_dir
         super().__init__(*args, **kwargs)
@@ -182,6 +192,23 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, payload)
             return
 
+        if parsed.path == "/api/interview-masters":
+            try:
+                payload = read_interview_masters(self.interview_base_dir, base_resumes_dir=self.base_resumes_dir)
+            except OSError as e:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"读取面试母版失败: {e}"})
+                return
+            self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if parsed.path == "/api/batch-greet/status":
+            mgr = getattr(self.server, "batch_greet_manager", None)
+            if mgr is None:
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "批量打招呼引擎未初始化"})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, **mgr.get_status()})
+            return
+
         if parsed.path == "/api/output-artifacts":
             qs = parse_qs(parsed.query, keep_blank_values=True)
             job_id = qs.get("job_id", [""])[0]
@@ -241,8 +268,12 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             "/api/open-output-folder",
             "/api/open-master-folder",
             "/api/master-custom-greeting",
+            "/api/interview-custom-intro",
             "/api/score-adhoc",
             "/api/save-extension-job",
+            "/api/batch-greet/preview",
+            "/api/batch-greet/start",
+            "/api/batch-greet/stop",
         ):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {parsed.path}"})
             return
@@ -283,6 +314,12 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
                 result = open_master_folder(self.base_resumes_dir, payload)
             elif parsed.path == "/api/master-custom-greeting":
                 result = save_master_custom_greeting(self.base_resumes_dir, payload)
+            elif parsed.path == "/api/interview-custom-intro":
+                result = save_custom_intro(
+                    self.interview_base_dir,
+                    payload,
+                    base_resumes_dir=self.base_resumes_dir,
+                )
             elif parsed.path == "/api/score-adhoc":
                 local_status = lookup_local_job_status(self.result_dir, payload)
                 result = evaluate_adhoc_jd(
@@ -293,6 +330,13 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
                 )
                 if payload.get("include_greetings", True):
                     result["greetings"] = read_master_greetings(self.base_resumes_dir)
+                if isinstance(local_status, dict) and local_status.get("job_id"):
+                    out_cat = scan_output_directory(self.output_dir)
+                    jid = str(local_status["job_id"]).strip()
+                    out_rec = out_cat["by_job_id"].get(jid) or out_cat["by_prefix8"].get(jid[:8].lower())
+                    if out_rec:
+                        local_status["has_interview_prep"] = bool(out_rec.get("has_interview_prep"))
+                        local_status["latest_output_dir"] = out_rec.get("latest_dir_name", "")
                 result["local_status"] = local_status
                 if payload.get("include_signal", True):
                     result["signal"] = evaluate_adhoc_signal(
@@ -302,6 +346,37 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
                     )
             elif parsed.path == "/api/save-extension-job":
                 result = save_extension_job(self.result_dir, payload)
+            elif parsed.path in ("/api/batch-greet/preview", "/api/batch-greet/start", "/api/batch-greet/stop"):
+                mgr = getattr(self.server, "batch_greet_manager", None)
+                if mgr is None:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "批量打招呼引擎未初始化"})
+                    return
+                if not isinstance(payload, dict):
+                    payload = {}
+                cdp_port = int(payload.get("cdp_port") or _batch_greet_mod.DEFAULT_CDP_PORT)
+                target_urls = payload.get("target_urls") if isinstance(payload.get("target_urls"), list) else None
+                if parsed.path == "/api/batch-greet/preview":
+                    result = mgr.preview(cdp_port=cdp_port, target_urls=target_urls)
+                elif parsed.path == "/api/batch-greet/stop":
+                    st = mgr.stop()
+                    result = {"ok": True, "stopping": True, **st}
+                else:
+                    try:
+                        st = mgr.start(
+                            cdp_port=cdp_port,
+                            target_urls=target_urls,
+                            max_count=int(payload.get("max_count") or _batch_greet_mod.DEFAULT_MAX_COUNT),
+                            min_delay=float(payload.get("min_delay") if payload.get("min_delay") is not None else _batch_greet_mod.DEFAULT_MIN_DELAY),
+                            max_delay=float(payload.get("max_delay") if payload.get("max_delay") is not None else _batch_greet_mod.DEFAULT_MAX_DELAY),
+                            close_after_send=bool(payload.get("close_after_send", True)),
+                            sync_local=bool(payload.get("sync_local", True)),
+                        )
+                    except RuntimeError as rt_err:
+                        msg = str(rt_err)
+                        code = HTTPStatus.CONFLICT if "正在运行" in msg else HTTPStatus.SERVICE_UNAVAILABLE
+                        self._send_json(code, {"ok": False, "error": msg})
+                        return
+                    result = {"ok": True, **st}
             elif isinstance(payload, dict) and "keys" in payload:
                 result = batch_update_annotations(self.result_dir, payload)
             else:
@@ -320,14 +395,39 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
 
 
 
+def _build_default_batch_greet_manager(result_dir, output_dir, base_resumes_dir):
+    """Build in-process BatchGreetManager wired directly to local scorer and extension saver."""
+    def _score_in_process(payload):
+        local_status = lookup_local_job_status(result_dir, payload)
+        res = evaluate_adhoc_jd(
+            payload,
+            base_resumes_dir=base_resumes_dir,
+            outputs_dir=output_dir,
+            annotation=local_status.get("annotation") if isinstance(local_status, dict) else None,
+        )
+        res["greetings"] = read_master_greetings(base_resumes_dir)
+        res["local_status"] = local_status
+        return res
+
+    def _save_in_process(payload):
+        return save_extension_job(result_dir, payload)
+
+    return _batch_greet_mod.BatchGreetManager(
+        scorer_fn=_score_in_process,
+        saver_fn=_save_in_process,
+    )
+
+
 def create_server(
     host=DEFAULT_HOST,
     port=DEFAULT_PORT,
     result_dir=DEFAULT_RESULT_DIR,
     output_dir=DEFAULT_OUTPUT_DIR,
     base_resumes_dir=DEFAULT_BASE_RESUMES_DIR,
+    interview_base_dir=DEFAULT_INTERVIEW_BASE_DIR,
     html_provider=None,
     web_dir=WEB_DIR,
+    batch_greet_manager=None,
 ):
     """Create a ThreadingHTTPServer bound to host:port serving result_dir and output_dir."""
     handler = functools.partial(
@@ -335,11 +435,17 @@ def create_server(
         result_dir=result_dir,
         output_dir=output_dir,
         base_resumes_dir=base_resumes_dir,
+        interview_base_dir=interview_base_dir,
         html_provider=html_provider,
         web_dir=web_dir,
     )
     server = ThreadingHTTPServer((host, port), handler)
     server.boot_id = uuid.uuid4().hex[:12]
+    server.batch_greet_manager = (
+        batch_greet_manager
+        if batch_greet_manager is not None
+        else _build_default_batch_greet_manager(result_dir, output_dir, base_resumes_dir)
+    )
     return server
 
 

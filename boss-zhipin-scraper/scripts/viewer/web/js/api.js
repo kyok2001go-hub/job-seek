@@ -100,6 +100,37 @@ export async function saveMasterCustomGreeting(templateId, text) {
   return data;
 }
 
+export async function fetchInterviewMasters() {
+  const resp = await fetch("/api/interview-masters", { cache: "no-store" });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || "读取面试自我介绍母版失败");
+  }
+  state.interviewMasters = data;
+  return data;
+}
+
+export async function saveCustomIntro(persona, duration, text, field = "script") {
+  const resp = await fetch("/api/interview-custom-intro", {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({
+      persona: String(persona || "").trim().toUpperCase(),
+      duration: String(duration || "").trim().toLowerCase(),
+      field: String(field || "script").trim().toLowerCase(),
+      text: String(text || ""),
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || "保存自定义自我介绍失败");
+  }
+  if (data.interview_masters) {
+    state.interviewMasters = data.interview_masters;
+  }
+  return data;
+}
+
 export async function scoreAdhocJd(payload) {
   const resp = await fetch("/api/score-adhoc", {
     method: "POST",
@@ -420,11 +451,11 @@ export function rebuildMergedRows() {
     const annotation = getAnnotation(annKey);
     const diffInfo = (state.diff && state.diff[annKey]) || null;
 
-    const fallbackRawTs = String((detail && detail.refreshed_at) || (state.meta && state.meta.scraped_at) || "").trim();
+    const fallbackRawTs = String((job && job.saved_at) || (detail && detail.refreshed_at) || (state.meta && state.meta.scraped_at) || "").trim();
     const latestScrapedAt = (diffInfo && diffInfo.latest_scraped_at) || formatTimestampDisplay(fallbackRawTs);
     const latestScrapedTs = (diffInfo && diffInfo.latest_scraped_ts) || fallbackRawTs;
     const latestScrapedSource = (diffInfo && diffInfo.latest_scraped_source)
-      || (detail && detail.refreshed_at ? "定点刷新" : (fallbackRawTs ? "列表批次" : ""));
+      || (job && job.saved_at ? "插件收藏" : (detail && detail.refreshed_at ? "定点刷新" : (fallbackRawTs ? "列表批次" : "")));
     const latestScrapedFile = (diffInfo && diffInfo.latest_scraped_file) || "";
 
     return {

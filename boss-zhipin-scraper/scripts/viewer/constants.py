@@ -28,6 +28,17 @@ DEFAULT_BASE_RESUMES_DIR = os.path.abspath(
         "base_resumes",
     )
 )
+DEFAULT_INTERVIEW_BASE_DIR = os.path.abspath(
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..",
+        "..",
+        "..",
+        "resume_studio",
+        "02_career_base",
+        "interview_base",
+    )
+)
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 WEB_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "web"))
@@ -58,6 +69,9 @@ NONE_DETAIL_SENTINEL = "__none__"
 ANNOTATIONS_FILENAME = "job_annotations.json"
 REFRESH_TARGETS_FILENAME = "refresh_targets.json"
 CUSTOM_GREETINGS_FILENAME = "custom_greetings.json"
+CUSTOM_INTROS_FILENAME = "custom_intros.json"
+INTERVIEW_PERSONA_IDS = ("A", "B", "C")
+INTERVIEW_DURATION_KEYS = ("1min", "2min", "3min")
 EXTENSION_SAVED_JOBS_FILENAME = "boss_jobs_extension_saved.json"
 EXTENSION_SAVED_DETAILS_FILENAME = "boss_details_extension_saved.json"
 SIDECAR_FILENAMES = frozenset({ANNOTATIONS_FILENAME, REFRESH_TARGETS_FILENAME})
@@ -69,6 +83,7 @@ PERSONA_OVERRIDE_VALUES = ("", "A", "B", "C")
 APPLIED_TEMPLATE_VALUES = ("", "M1", "M2", "M3", "PATCH", "FULL")
 MAX_NOTE_LENGTH = 2000
 MAX_CUSTOM_GREETING_LENGTH = 2000
+MAX_CUSTOM_INTRO_LENGTH = 2000
 MAX_BATCH_ANNOTATION_KEYS = 500
 MAX_ANNOTATION_BODY_BYTES = 262144
 MAX_REFRESH_TARGETS = 100
@@ -78,12 +93,13 @@ MAX_ADHOC_SCORE_BODY_BYTES = 131072
 MAX_SAVE_JOB_BODY_BYTES = 131072
 MAX_ARTIFACT_FILE_BYTES = 262144
 MAX_COMPANY_INTRO_LENGTH = 4000
-VIEWER_API_VERSION = "V3.2"
+VIEWER_API_VERSION = "V3.3"
 OUTPUT_DOC_EXTS = (".pdf", ".docx")
-ARTIFACT_WHITELIST = ("boss_greeting.txt", "match_analysis.md", "patch_note.md")
+ARTIFACT_WHITELIST = ("boss_greeting.txt", "match_analysis.md", "patch_note.md", "interview_prep.md")
 _ANNOTATIONS_LOCK = threading.Lock()
 _REFRESH_TARGETS_LOCK = threading.Lock()
 _CUSTOM_GREETINGS_LOCK = threading.Lock()
+_CUSTOM_INTROS_LOCK = threading.Lock()
 _SAVED_JOBS_LOCK = threading.Lock()
 
 DIFF_TRACKED_FIELDS = (

@@ -85,6 +85,7 @@ _STRICT_PROSE_CODES = frozenset({
     "OBSCURE_JARGON_WARNING",
     "ABSTRACT_PREFIX_DETECTED",
     "DUAL_TOPIC_PACKING",
+    "GREETING_CLOSING_CTA_MISSING",
 })
 DIRTY_CHAR_RE = re.compile(r"[\u200b-\u200f\ufeff\u202a-\u202e\u2060\x00-\x08\x0b\x0c\x0e-\x1f]")
 DIRTY_MARKER_RE = re.compile(r"(\[X%\]|\[待补充\]|\bTODO\b|\bTBD\b|\bneeds_proof\b|<<<|>>>|\{\")", re.IGNORECASE)
@@ -92,6 +93,12 @@ DIRTY_MARKER_RE = re.compile(r"(\[X%\]|\[待补充\]|\bTODO\b|\bTBD\b|\bneeds_pr
 GREETING_WEAK_OPENING_RE = re.compile(r"(您好|你好|打扰|冒昧|看到贵司|关注到|贵司在招)")
 GREETING_ANTI_PATTERN_RE = re.compile(
     r"(一直关注贵司|慕名贵司|在.{1,10}方面具备|期待您的回复|期望薪资|期望月薪|年薪|月薪|\d+\s*[kK]起)"
+)
+GREETING_CLOSING_CTA_RE = re.compile(
+    r"(?:可以|方便|有机会|能否|能|有空|方不方便)"
+    r"(?:进一步|抽空|简单|先)?"
+    r"(?:聊聊|聊一聊|聊一下|沟通|沟通一下|交流|交流一下|详聊|深入聊聊|深入沟通)"
+    r"(?:吗|么|嘛)?[？?。！!]*$"
 )
 
 
@@ -742,6 +749,16 @@ def audit_lengths(
         total_chars += len(summary)
         bullets = entry.get("bullets") or []
 
+        if summary and len(summary) > 75:
+            warnings.append(
+                {
+                    "code": "WORK_SUMMARY_LENGTH",
+                    "location": f"work_experiences[{idx}].summary",
+                    "length": len(summary),
+                    "message": f"工作经历一句话概述建议控制在 25–65 字（上限 75 字，当前 {len(summary)} 字）",
+                }
+            )
+
         if idx == core_index:
             if len(bullets) < 4 or len(bullets) > 8:
                 warnings.append(
@@ -753,14 +770,6 @@ def audit_lengths(
                     }
                 )
         elif idx >= 2:
-            if summary:
-                warnings.append(
-                    {
-                        "code": "EARLY_SUMMARY_PRESENT",
-                        "location": f"work_experiences[{idx}].summary",
-                        "message": "弱相关早期段建议不写 summary，留出行高给首屏核心段",
-                    }
-                )
             if len(bullets) > 1:
                 warnings.append(
                     {
@@ -851,6 +860,9 @@ def _parse_greeting_sections(text: str) -> tuple[dict[str, str], str]:
         if s.startswith("【风格 B"):
             current_key = "style_b"
             continue
+        if s.startswith("【风格 C"):
+            current_key = "style_c"
+            continue
         if s.startswith("【BOSS") or "微简历" in s and s.startswith("【"):
             current_key = "tags"
             continue
@@ -858,7 +870,7 @@ def _parse_greeting_sections(text: str) -> tuple[dict[str, str], str]:
             current_key = "other"
             continue
 
-        if current_key in ("style_a", "style_b") and s:
+        if current_key in ("style_a", "style_b", "style_c") and s:
             styles[current_key] = (styles.get(current_key, "") + " " + s).strip()
         elif current_key == "tags" and s:
             tags_block_lines.append(s)
@@ -871,8 +883,9 @@ def audit_greeting(
     forbidden_keywords: list[str],
     *,
     is_headhunter: bool = False,
+    strict_prose: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    """Audit boss_greeting.txt for first-18-char hook, anti-patterns, headhunter mode, and tag leaks."""
+    """Audit boss_greeting.txt for first-18-char hook, closing CTA, anti-patterns, headhunter mode, and tag leaks."""
     hard_fails: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
 
@@ -941,6 +954,18 @@ def audit_greeting(
                         "message": "猎头岗位要求风格 A 前 20 字以 '硬指标清单：' 开篇",
                     }
                 )
+
+        if not GREETING_CLOSING_CTA_RE.search(compact):
+            issue = {
+                "code": "GREETING_CLOSING_CTA_MISSING",
+                "location": key,
+                "tail": compact[-20:],
+                "message": f"{key} 结尾须以“可以聊聊吗？”、“可以沟通一下吗？”等轻量邀约问句收尾（当前结尾: '{compact[-20:]}'）",
+            }
+            if strict_prose:
+                hard_fails.append(issue)
+            else:
+                warnings.append(issue)
 
     for line in tags_block.splitlines():
         if any(skip in line for skip in ("注意避开", "避开未实操", "不写入", "严禁写入")):
@@ -1584,7 +1609,10 @@ def run_audit(
     if greeting_path:
         g_text = greeting_path.read_text(encoding="utf-8")
         g_fails, g_warns, greeting_metrics = audit_greeting(
-            g_text, effective_forbidden, is_headhunter=is_headhunter
+            g_text,
+            effective_forbidden,
+            is_headhunter=is_headhunter,
+            strict_prose=strict_prose,
         )
         hard_fails.extend(g_fails)
         warnings.extend(g_warns)

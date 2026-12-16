@@ -322,8 +322,8 @@ class JobValiditySignalTests(unittest.TestCase):
         )
 
         signals = module.evaluate_dataset_signals(jobs, details)
-        self.assertEqual(signals["bigtech_1"]["tier"], "A")
-        self.assertEqual(signals["startup_1"]["tier"], "A")
+        self.assertEqual(signals["bigtech_1"]["tier"], "优")
+        self.assertEqual(signals["startup_1"]["tier"], "优")
         self.assertGreaterEqual(signals["bigtech_1"]["score"], 78)
         self.assertGreaterEqual(signals["startup_1"]["score"], 78)
         # 大厂与初创高活跃业务直招均衡，差距不超过 5 分
@@ -353,7 +353,7 @@ class JobValiditySignalTests(unittest.TestCase):
         sig = signals["zombie_vp"]
         self.assertIn("ZOMBIE_ACTIVE", sig["flags"])
         self.assertLessEqual(sig["score"], 45)
-        self.assertIn(sig["tier"], ("C", "D"))
+        self.assertIn(sig["tier"], ("中", "差"))
         # 招聘负责人 title 加分折半后不可能拿满 25
         self.assertLessEqual(sig["subscores"]["authority"], 20)
 
@@ -437,7 +437,7 @@ class JobValiditySignalTests(unittest.TestCase):
         self.assertLessEqual(signals["l2_hunter"]["score"], 55)
 
         self.assertNotIn("AGENCY_OUTSOURCE", signals["safe_1"]["flags"])
-        self.assertEqual(signals["safe_1"]["tier"], "A")
+        self.assertEqual(signals["safe_1"]["tier"], "优")
 
     def test_cross_company_duplicate_jd_flagged_while_same_company_ignored(self):
         module = load_viewer_module()
@@ -604,7 +604,7 @@ class JobValiditySignalTests(unittest.TestCase):
             rc = filter_mod.main([
                 "--jobs", str(jobs_path),
                 "--details", str(details_path),
-                "--min-tier", "B",
+                "--min-tier", "良",
                 "--exclude-flags", "ZOMBIE_ACTIVE",
                 "--sort-by-signal",
                 "--out", str(out_csv),
@@ -616,6 +616,7 @@ class JobValiditySignalTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["company"], "好公司")
             expected = viewer_mod.evaluate_dataset_signals(jobs, details)["good1"]
+            self.assertIn(expected["tier"], ("优", "良", "中", "差"))
             self.assertEqual(rows[0]["signal_tier"], expected["tier"])
             self.assertEqual(int(rows[0]["signal_score"]), expected["score"])
 
@@ -1902,12 +1903,12 @@ class JobV25UxEnhancementsTests(unittest.TestCase):
         ):
             self.assertIn(modal_marker, html)
 
-        # 2. 筛选栏：有效性改为 ABCD 多选框，优先级筛选位于标星之后、状态之前
+        # 2. 筛选栏：有效性改为 优良中差 多选框，优先级筛选位于标星之后、状态之前
         for sig_marker in (
             'id="signalFilterBtn"',
             'id="signalFilterMenu"',
             'id="signalFilterList"',
-            'availableSignals: ["A", "B", "C", "D"]',
+            'availableSignals: ["优", "良", "中", "差"]',
             "selectedSignals",
         ):
             self.assertIn(sig_marker, html)
@@ -2460,7 +2461,7 @@ class AdhocScoreApiAndUiTests(unittest.TestCase):
                     health = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(health["ok"])
                 self.assertEqual(health["service"], "boss-job-viewer")
-                self.assertEqual(health["version"], "V3.2")
+                self.assertEqual(health["version"], "V3.3")
                 self.assertTrue(health["boot_id"])
 
                 # 2. POST /api/score-adhoc full payload
@@ -2893,7 +2894,7 @@ class AdhocSignalAndEnhancedValidityTests(unittest.TestCase):
                     "include_greetings": False,
                 })
                 sig_good = r_good["signal"]
-                self.assertEqual(sig_good["tier"], "A")
+                self.assertEqual(sig_good["tier"], "优")
                 self.assertEqual(sig_good["subscores"]["salary"], 15)
                 self.assertTrue(any("实体工商资历" in p for p in sig_good["positives"]))
 
@@ -2929,7 +2930,7 @@ class AdhocSignalAndEnhancedValidityTests(unittest.TestCase):
                 self.assertIn("JOB_CLOSED", sig_closed["flags"])
                 self.assertIn("AGENCY_OUTSOURCE", sig_closed["flags"])
                 self.assertLessEqual(sig_closed["score"], 20)
-                self.assertEqual(sig_closed["tier"], "D")
+                self.assertEqual(sig_closed["tier"], "差")
 
                 # 4. Historical LONG_HANGING (>= 30 days) on same job_id
                 r_hang = post_score({
@@ -3202,6 +3203,268 @@ class PersonaTwoStageMatcherV32Tests(unittest.TestCase):
             for js_file in ext_dir.glob("*.js"):
                 src = js_file.read_text(encoding="utf-8")
                 self.assertNotIn("innerHTML", src, f"Forbidden innerHTML found in {js_file.name}")
+
+    def test_v322_greeting_keywords_position_ranking_and_skill_filtering(self):
+        from scripts.viewer import matcher as mmod
+
+        adhoc = mmod.evaluate_adhoc_jd(
+            {
+                "title": "高级RAG与工作流AI产品经理",
+                "company": "某跨境供应链科技",
+                "industry": "电子商务",
+                "skills": ["产品经理", "3-5年", "RAG", "跨境履约", "智能补货", "LangChain"],
+                "jd": (
+                    "岗位职责：\n"
+                    "1. 负责跨境电商供应链与ERP系统的多租户SaaS商业化产品规划，落地RAG知识库与Agent工作流。\n"
+                    "2. 推动从0到1上线与数据分析闭环。\n"
+                    "任职要求：\n"
+                    "1. 5年以上B端产品经验，熟悉LangChain编排与跨境履约链路。\n"
+                    "加分项：\n"
+                    "有AI Coding原型验证经验优先。"
+                ),
+                "source": "extension",
+            },
+            base_resumes_dir=pathlib.Path("__nonexistent_master_dir__"),
+        )
+        gk = adhoc["match"]["greeting_keywords"]
+        self.assertIsInstance(gk, dict)
+        # Direct raw JD keyword extraction preserves original phrasing & safety coloring
+        raw_texts = [x["text"] for x in gk["raw_items"]]
+        self.assertTrue(any("RAG" in t for t in raw_texts))
+        self.assertIn("跨境履约", raw_texts)
+        self.assertIn("智能补货", raw_texts)
+        for noise in ("产品经理", "3-5年", "LangChain"):
+            self.assertNotIn(noise, raw_texts)
+
+        # Per-template items carry matched / patchable / jd_raw coloring
+        for tid in ("M1", "M2", "M3"):
+            self.assertIn(tid, gk["by_template"])
+            self.assertIn("items", gk["by_template"][tid])
+            self.assertIn("RAG", gk["by_template"][tid]["matched"])
+            item_map = {it["text"]: it["kind"] for it in gk["by_template"][tid]["items"]}
+            self.assertEqual(item_map.get("跨境履约"), "jd_raw")
+        # M3 covers AI Coding, while M2 marks AI Coding as patchable
+        self.assertIn("AI Coding", gk["by_template"]["M3"]["matched"])
+        self.assertIn("AI Coding", gk["by_template"]["M2"]["patchable"])
+        self.assertIn("LangChain", gk["forbidden"])
+        self.assertTrue(len(gk["domain_tags"]) >= 1)
+
+    def test_extension_saved_batch_preserves_per_job_scraped_time(self):
+        viewer_mod = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Cumulative extension batch: file-level scraped_at reflects the newest job (12-15 11:30),
+            # while job_old was saved earlier on 12-11 09:15.
+            ext_jobs_payload = {
+                "keyword": "插件收藏",
+                "city": "不限",
+                "scraped_at": "2026-12-15T11:30:00",
+                "total": 2,
+                "jobs": [
+                    {
+                        "job_id": "ext_old_1",
+                        "title": "AI产品经理A",
+                        "boss_name": "旧收藏公司",
+                        "salary": "30-45K",
+                        "location": "深圳·南山区",
+                        "job_link": "https://www.zhipin.com/job_detail/extold1.html",
+                        "saved_at": "2026-12-11T09:15:00",
+                    },
+                    {
+                        "job_id": "ext_new_2",
+                        "title": "AI产品经理B",
+                        "boss_name": "新收藏公司",
+                        "salary": "35-50K",
+                        "location": "深圳·南山区",
+                        "job_link": "https://www.zhipin.com/job_detail/extnew2.html",
+                        "saved_at": "2026-12-15T11:30:00",
+                    },
+                ],
+            }
+            ext_details_payload = [
+                {
+                    "job_id": "ext_old_1",
+                    "title": "AI产品经理A",
+                    "company": "旧收藏公司",
+                    "jd": "负责企业级AI智能体与RAG知识库产品落地。",
+                    "refreshed_at": "2026-12-11T09:15:00",
+                },
+                {
+                    "job_id": "ext_new_2",
+                    "title": "AI产品经理B",
+                    "company": "新收藏公司",
+                    "jd": "负责B端SaaS与工作流产品规划。",
+                    "refreshed_at": "2026-12-15T11:30:00",
+                },
+            ]
+            (root / "boss_jobs_extension_saved.json").write_text(
+                json.dumps(ext_jobs_payload, ensure_ascii=False), encoding="utf-8"
+            )
+            (root / "boss_details_extension_saved.json").write_text(
+                json.dumps(ext_details_payload, ensure_ascii=False), encoding="utf-8"
+            )
+
+            # 1. Single-batch mode: ext_old_1 must keep 2026-12-11 09:15 (NOT overwritten by 2026-12-15 11:30)
+            single = viewer_mod.load_dataset(str(root), jobs_filename="boss_jobs_extension_saved.json")
+            self.assertEqual(single["diff"]["ext_old_1"]["latest_scraped_at"], "2026-12-11 09:15")
+            self.assertEqual(single["diff"]["ext_old_1"]["merge_meta"]["last_seen_at"], "2026-12-11 09:15")
+            self.assertEqual(single["diff"]["ext_new_2"]["latest_scraped_at"], "2026-12-15 11:30")
+
+            # 2. Pool mode merged with a regular batch (2026-12-13 10:00):
+            # ext_old_1 appears in regular batch on 12-13 -> should show 12-13 10:00, never polluted by 12-15 11:30
+            reg_jobs_payload = {
+                "keyword": "AI产品",
+                "city": "深圳",
+                "scraped_at": "2026-12-13T10:00:00",
+                "total": 1,
+                "jobs": [
+                    {
+                        "job_id": "ext_old_1",
+                        "title": "AI产品经理A",
+                        "boss_name": "旧收藏公司",
+                        "salary": "30-45K",
+                        "location": "深圳·南山区",
+                        "job_link": "https://www.zhipin.com/job_detail/extold1.html",
+                    }
+                ],
+            }
+            (root / "boss_jobs_20261213_1000.json").write_text(
+                json.dumps(reg_jobs_payload, ensure_ascii=False), encoding="utf-8"
+            )
+            pool_res = viewer_mod.load_dataset(
+                str(root),
+                jobs_filename="boss_jobs_20261213_1000.json,boss_jobs_extension_saved.json",
+                mode_override="pool",
+            )
+            self.assertEqual(pool_res["diff"]["ext_old_1"]["latest_scraped_at"], "2026-12-13 10:00")
+            self.assertEqual(pool_res["diff"]["ext_new_2"]["latest_scraped_at"], "2026-12-15 11:30")
+
+    def test_v33_interview_masters_custom_intro_and_prep_artifacts(self):
+        viewer_mod = load_viewer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ib_dir = root / "interview_base"
+            ib_dir.mkdir()
+            out_dir = root / "04_outputs"
+            job_dir = out_dir / "20261215_示例_AI产品_abcdef12"
+            job_dir.mkdir(parents=True)
+            (job_dir / "jd_snapshot.json").write_text(
+                json.dumps({"job_id": "abcdef1234567890"}, ensure_ascii=False), encoding="utf-8"
+            )
+            (job_dir / "interview_prep.md").write_text(
+                "# 考前准备\n\n## 2 分钟标准版\n> 面试官您好，我是示例候选人。\n", encoding="utf-8"
+            )
+
+            for pid, tid in (("A", "M1"), ("B", "M2"), ("C", "M3")):
+                (ib_dir / f"{pid}_intro.json").write_text(
+                    json.dumps(
+                        {
+                            "persona": pid,
+                            "template_id": tid,
+                            "label": f"{pid}·测试画像",
+                            "hook_ids": ["H1"],
+                            "versions": {
+                                "1min": {"label": "1 分钟", "script": f"{pid} 1min script", "outline_4": ["a", "b", "c", "d"]},
+                                "2min": {"label": "2 分钟", "script": f"{pid} 2min script", "outline_4": ["a", "b", "c", "d"]},
+                                "3min": {"label": "3 分钟", "script": f"{pid} 3min script", "outline_4": ["a", "b", "c", "d"]},
+                            },
+                            "round_tips": {"round_1": "一面聚焦执行"},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+            (ib_dir / "hooks_bank.json").write_text(
+                json.dumps({"hooks": [{"id": "H1", "title": "测试钩子", "one_liner": "一句话"}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (ib_dir / "defense_cards.json").write_text(
+                json.dumps({"cards": [{"id": "leaving_reason", "title": "离职原因", "answer_30s": "追求更大舞台"}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            server = viewer_mod.create_server(
+                host="127.0.0.1",
+                port=0,
+                result_dir=str(root),
+                output_dir=str(out_dir),
+                interview_base_dir=str(ib_dir),
+            )
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                # 1. GET /api/interview-masters
+                with urlopen(f"http://127.0.0.1:{port}/api/interview-masters", timeout=5) as resp:
+                    im = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(im["ok"])
+                self.assertTrue(im["base_dir_exists"])
+                self.assertEqual(im["by_persona"]["A"]["versions"]["2min"]["script"], "A 2min script")
+                self.assertEqual(len(im["hooks"]), 1)
+                self.assertEqual(len(im["defense_cards"]), 1)
+
+                # 2. POST /api/interview-custom-intro save & read back
+                req_save = Request(
+                    f"http://127.0.0.1:{port}/api/interview-custom-intro",
+                    data=json.dumps({"persona": "A", "duration": "2min", "text": "自定义2分钟口语稿"}, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(req_save, timeout=5) as rs:
+                    saved = json.loads(rs.read().decode("utf-8"))
+                self.assertTrue(saved["ok"])
+                self.assertEqual(saved["interview_masters"]["by_persona"]["A"]["custom"]["2min"]["text"], "自定义2分钟口语稿")
+
+                # 2b. POST /api/interview-custom-intro with field=outline save & preserve script
+                req_outline = Request(
+                    f"http://127.0.0.1:{port}/api/interview-custom-intro",
+                    data=json.dumps(
+                        {"persona": "A", "duration": "2min", "field": "outline", "text": "定位：自定义\n钩子1：提效10倍"},
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(req_outline, timeout=5) as ro_out:
+                    saved_out = json.loads(ro_out.read().decode("utf-8"))
+                self.assertTrue(saved_out["ok"])
+                c_entry = saved_out["interview_masters"]["by_persona"]["A"]["custom"]["2min"]
+                self.assertEqual(c_entry["outline"], ["定位：自定义", "钩子1：提效10倍"])
+                self.assertEqual(c_entry["text"], "自定义2分钟口语稿")
+
+                # 3. Invalid persona returns 400
+                req_bad = Request(
+                    f"http://127.0.0.1:{port}/api/interview-custom-intro",
+                    data=json.dumps({"persona": "Z", "duration": "2min", "text": "x"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(req_bad, timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+
+                # 4. Output scan & /api/output-artifacts exposes interview_prep.md
+                with urlopen(f"http://127.0.0.1:{port}/api/output-folders", timeout=5) as ro:
+                    folders = json.loads(ro.read().decode("utf-8"))
+                self.assertTrue(folders["by_job_id"]["abcdef1234567890"]["has_interview_prep"])
+
+                with urlopen(f"http://127.0.0.1:{port}/api/output-artifacts?job_id=abcdef1234567890", timeout=5) as ra:
+                    art = json.loads(ra.read().decode("utf-8"))
+                self.assertIn("我是示例候选人", art["interview_prep"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        # 5. Frontend markers & zero innerHTML guard
+        web_dir = ROOT_PATH / "scripts" / "viewer" / "web"
+        parts = [(web_dir / "index.html").read_text(encoding="utf-8")]
+        for js_file in sorted((web_dir / "js").glob("*.js")):
+            parts.append(js_file.read_text(encoding="utf-8"))
+        html = "\n".join(parts)
+        for marker in ('id="interviewIntroBtn"', 'id="interviewIntroModal"', 'id="modalTabInterview"', "/api/interview-masters"):
+            self.assertIn(marker, html)
+        self.assertNotIn("innerHTML", html)
 
 
 if __name__ == "__main__":

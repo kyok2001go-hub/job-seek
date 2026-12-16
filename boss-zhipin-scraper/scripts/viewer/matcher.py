@@ -7,6 +7,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -1632,6 +1633,467 @@ def _score_template_fit(
     }
 
 
+_GENERIC_SKILL_TAG_STOPWORDS = frozenset({
+    "产品经理", "高级产品经理", "资深产品经理", "ai产品经理", "ai 产品经理", "ai应用产品经理",
+    "大模型产品经理", "b端产品经理", "c端产品经理", "策略产品经理", "数据产品经理",
+    "产品规划", "产品设计", "产品策划", "产品研发", "产品运营", "产品管理", "产品方案", "产品迭代",
+    "产品生命周期", "需求分析", "需求文档", "需求管理", "需求梳理", "需求调研",
+    "用户调研", "用户体验", "原型设计", "交互设计", "功能设计", "业务分析", "竞品分析", "市场调研",
+    "沟通能力", "沟通协调", "跨部门沟通", "跨部门协作", "团队协作", "团队合作", "团队管理",
+    "文档撰写", "项目推动", "项目推进", "项目落地", "落地能力", "执行力", "责任心", "自驱力",
+    "抗压能力", "逻辑清晰", "学习能力", "表达能力", "文字表达", "书面表达", "业务理解",
+    "相关经验", "行业经验", "工作经验", "产品经验", "项目经验", "优先考虑", "加分项",
+    "岗位职责", "任职要求", "工作职责", "岗位要求", "任职资格", "职位描述",
+    "本科", "硕士", "博士", "大专", "统招本科", "本科以上", "学历不限", "经验不限",
+    "人工智能", "互联网", "计算机", "软件工程", "办公软件", "通用办公",
+    "axure", "visio", "xmind", "figma", "sketch", "ppt", "word", "excel", "prd", "mrd", "brd",
+    "office", "wps", "pdf", "email", "http", "https", "www", "pc", "app", "ui", "ux", "pm", "hr", "it",
+    "ok", "or", "and", "the", "for", "with", "from", "good", "team", "work",
+    "系统", "平台", "产品", "业务", "客户", "用户", "数据", "模型", "应用", "工具", "方案", "功能",
+    "模块", "流程", "场景", "效果", "体验", "效率", "质量", "成本", "能力", "服务", "内容", "文档",
+    "信息", "资源", "团队", "公司", "行业", "市场", "需求", "项目", "工作", "任务", "问题", "目标",
+    "指标", "结果", "价值", "增长", "优化", "提升", "推进", "落地", "搭建", "设计", "规划", "管理",
+    "运营", "合作", "沟通", "协调", "研发", "开发", "测试", "上线", "迭代", "交付", "赋能", "生态",
+    "b端产品", "c端产品", "ai产品", "ai应用", "大模型应用", "大模型产品", "智能化", "数字化",
+    "ai", "llm等", "经验", "工程", "验证", "生成", "后端", "前端", "算法", "高频", "清晰",
+    "分级", "路线图", "原型", "文档", "数据产品", "商业产品", "策略产品", "内容产品",
+    "用户产品", "功能产品", "用增产品", "计算机科学", "ai技术", "ai软件", "ai能力", "ai产品体系",
+    "跟进", "到位", "方案设计", "资源有限", "规则复杂", "目标建议", "问题诊断", "准确性", "可用性",
+})
+_SKILL_TAG_NOISE_RE = re.compile(
+    r"^(?:\d+\s*[-~至]\s*\d+\s*年|\d+\s*年以上|\d+\s*年|经验不限|在校|应届|本科|硕士|博士|大专|\d+\s*[kK]\b|\d+[.、)）])"
+)
+_RAW_KW_BAD_INNER_RE = re.compile(
+    r"(?:的|了|也|都|并|且|把|将|被|让|使|向|从|在|对|为|与|和|及|或|等|,|"
+    r"能够|具备|熟悉|了解|掌握|擅长|拥有|具有|负责|主导|参与|协助|推动|提升|提高|增强|降低|解决|"
+    r"进行|实现|完成|提供|支持|开展|结合|针对|基于|通过|利用|根据|按照|确保|保证|满足|包括|以及|并且|"
+    r"同时|或者|如果|需要|要求|以上|以下|相关|良好|较强|优秀|熟练|深入|独立|全面|持续|定期|日常|各类|各种|"
+    r"一起|清楚|给出|明确|制定|转化为|切实|经历|团队|人员|同事|工程师|设计师|产品经理|产品经验|围绕|平衡|落成)"
+)
+_RAW_KW_VERB_OBJ_RE = re.compile(
+    r"(?:负责|主导|搭建|构建|设计|规划|落地|打造|推进|完善|重构|优化|探索|研发|开发|统筹|承接|梳理|制定)"
+    r"(?:公司|部门|团队|核心|整体|新一代|企业级)?(?:的)?"
+    r"([^\n,，。；;、：:（）()【】《》“”\"'!?！？]+)"
+)
+_RAW_KW_CLAUSE_SPLIT_RE = re.compile(r"[\n,，。；;：:（）()【】《》“”\"'!?！？]+")
+_RAW_KW_MIXED_TECH_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?:AI|AIGC|LLM|LLMs|RAG|GraphRAG|Agentic\s+AI|Agent|Multi-Agent|Workflow|Prompt|SaaS|PaaS|IaaS|"
+    r"ERP|WMS|CRM|OMS|MES|PLM|SCM|HRM|OA|BI|CDP|MCP|RPA|OCR|ASR|TTS|NLP|CV|PLG|NAS|ToB|ToC|B2B|B2C|"
+    r"Function\s+Calling|AI\s+Coding|Vibe\s+Coding|Prompt\s+Engineering)"
+    r"(?:[\u4e00-\u9fff]{0,6})?"
+    r"(?=$|[\s,，。；;、：:（）()【】《》“”\"'!?！？/|与和及或等的])",
+    re.IGNORECASE,
+)
+_RAW_KW_QUOTED_RE = re.compile(r"[“\"「『《]([^\n,，。；;”\"」』》]{2,10})[”\"」』》]")
+_RAW_KW_TRIM_HEAD_RE = re.compile(
+    r"^(?:针对|基于|围绕|关于|通过|利用|核心|主要|关键|相关|具体|整体|内部|外部|具备|熟悉|了解|精通|掌握)"
+)
+_RAW_KW_TRIM_TAIL_RE = re.compile(
+    r"(?:的产品规划|产品规划|的产品设计|产品设计|的需求分析|需求分析|的规划|的设计|的落地|的建设|的搭建|"
+    r"的优化|的迭代|的研发|的工作|等工作|等相关工作|等相关|的梳理|的制定|的管理|的统筹|的推进|的交付|"
+    r"的运营|的能力|的体验|的效率|的效果|等场景|等能力|等功能|等模块|等业务|等系统|等产品|等工具|等方向|"
+    r"等文档|等服务|等技术|产品经|产品经理|产品经验|方向|领域|场景|能力|痛点|问题|工作|任务|需求|目标|"
+    r"策略|方案|建设|落地|推进|优化|迭代|研发|开发|管理|运营|等|及|与|和|或)+$"
+)
+_MODULE_DISPLAY_LABELS = {
+    "eval_metric": "评测体系",
+    "ai_coding": "AI Coding",
+    "data_rag_depth": "RAG/数据深度",
+    "pmo_team": "产研交付治理",
+}
+
+
+def _clean_raw_kw_candidate(raw: str, *, allow_verb_trim: bool = True) -> str:
+    """Clean and validate an extracted raw JD keyword phrase."""
+    norm = unicodedata.normalize("NFKC", str(raw or ""))
+    tok = re.sub(r"\s+", " ", norm).strip(" \t\r\n·•・-—_.,;:!?/\\|()（）[]【】<>《》“”\"'「」")
+    if not tok:
+        return ""
+    if allow_verb_trim:
+        tok = _RAW_KW_TRIM_HEAD_RE.sub("", tok).strip()
+        tok = _RAW_KW_TRIM_TAIL_RE.sub("", tok).strip()
+    if not tok or len(tok) < 2 or len(tok) > 16:
+        return ""
+    # Reject trailing/leading slashes or compound slash noise like '用户/功能产品'
+    if "/" in tok and not re.fullmatch(r"[A-Za-z0-9]+/[A-Za-z0-9]+", tok):
+        return ""
+    # Pure Chinese phrases capped at 8 chars to stay crisp like keywords rather than clauses
+    if re.fullmatch(r"[\u4e00-\u9fff]+", tok) and len(tok) > 8:
+        return ""
+    # Reject pure numbers / years / salaries / bullets
+    if re.fullmatch(r"[\d.%+\-~至/]+", tok) or _SKILL_TAG_NOISE_RE.match(tok):
+        return ""
+    low = re.sub(r"\s+", "", tok).lower()
+    if low in _GENERIC_SKILL_TAG_STOPWORDS or tok.lower() in _GENERIC_SKILL_TAG_STOPWORDS:
+        return ""
+    if _RAW_KW_BAD_INNER_RE.search(tok):
+        return ""
+    return tok
+
+
+def _hits_forbidden_raw(tok: str, forbidden_lower: set[str]) -> bool:
+    low = tok.lower()
+    if low in forbidden_lower:
+        return True
+    if any(fl in low or low in fl for fl in forbidden_lower if len(fl) >= 2):
+        return True
+    if any(term in low for _lbl, zh_terms in _FORBIDDEN_ZH_LIST for term in zh_terms):
+        return True
+    if _FORBIDDEN_ASCII_RX is not None and next(_FORBIDDEN_ASCII_RX.scan(tok), None) is not None:
+        return True
+    return False
+
+
+def _extract_legal_spans(text_raw: str) -> list[tuple[str, str]]:
+    """Return [(raw_span, legal_label), ...] preserving JD's original wording."""
+    if not text_raw:
+        return []
+    out: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    text_lower = text_raw.lower()
+    for ch in set(text_lower):
+        entries = _LEGAL_BY_CH.get(ch)
+        if not entries:
+            continue
+        for term, lbl in entries:
+            idx = text_lower.find(term)
+            if idx != -1:
+                raw_span = text_raw[idx: idx + len(term)]
+                key = (raw_span.lower(), lbl)
+                if key not in seen_pairs:
+                    seen_pairs.add(key)
+                    out.append((raw_span, lbl))
+    if _LEGAL_ASCII_RX is not None:
+        for lbl, _s, _e, raw_tok in _LEGAL_ASCII_RX.scan(text_raw):
+            key = (raw_tok.lower(), lbl)
+            if key not in seen_pairs:
+                seen_pairs.add(key)
+                out.append((raw_tok, lbl))
+    return out
+
+
+def _extract_supplemental_skill_tags(
+    job: dict[str, Any],
+    detail: dict[str, Any],
+    covered_legal_terms: set[str],
+    domain_tags: list[str],
+    forbidden_hits: list[str],
+) -> list[str]:
+    """Extract clean, non-redundant BOSS skill tags as lightweight context for hand-writing greetings."""
+    raw_items: list[str] = []
+    d_skills = detail.get("skill_tags")
+    if isinstance(d_skills, list):
+        raw_items.extend(str(x or "").strip() for x in d_skills)
+    for src in (job.get("skills"), job.get("tags"), detail.get("tags_list")):
+        if isinstance(src, list):
+            raw_items.extend(str(x or "").strip() for x in src)
+        elif isinstance(src, str) and src.strip():
+            raw_items.extend(s.strip() for s in re.split(r"[,，、/|；;\n]+", src) if s.strip())
+
+    domain_lower = {d.lower() for d in (domain_tags or [])}
+    covered_lower = {c.lower() for c in (covered_legal_terms or set())}
+    forbidden_lower = {f.lower() for f in (forbidden_hits or [])}
+    out: list[str] = []
+    seen_lower: set[str] = set()
+
+    for raw in raw_items:
+        tok = _clean_raw_kw_candidate(raw, allow_verb_trim=False)
+        if not tok:
+            continue
+        low = tok.lower()
+        if low in seen_lower or low in domain_lower or low in covered_lower:
+            continue
+        if _hits_forbidden_raw(tok, forbidden_lower):
+            continue
+        seen_lower.add(low)
+        out.append(tok)
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _extract_raw_jd_keywords(
+    *,
+    job: dict[str, Any],
+    detail: dict[str, Any],
+    sections: dict[str, str],
+    forbidden_hits: list[str],
+) -> list[dict[str, Any]]:
+    """Extract high-value raw keywords directly from JD text (title/skills/duty/req/bonus) without LLM."""
+    forbidden_lower = {f.lower() for f in (forbidden_hits or [])}
+    section_specs = (
+        ("title_and_tags", sections.get("title_and_tags") or "", 4.0),
+        ("duty_text", sections.get("duty_text") or "", 2.5),
+        ("req_main", sections.get("req_main") or "", 1.5),
+        ("bonus_text", sections.get("bonus_text") or "", 0.8),
+    )
+    full_effective = "\n".join(txt for _k, txt, _w in section_specs if txt)
+    full_lower = full_effective.lower()
+
+    # Map lower -> {text, score, legal_label, sources, has_structure}
+    cand: dict[str, dict[str, Any]] = {}
+
+    def _add(raw_text: str, weight: float, source: str, *, legal_label: str = "", trim: bool = True, structural: bool = False):
+        tok = _clean_raw_kw_candidate(raw_text, allow_verb_trim=trim)
+        if not tok:
+            return
+        if _hits_forbidden_raw(tok, forbidden_lower):
+            return
+        low = re.sub(r"\s+", "", tok).lower()
+        # Infer legal_label if not passed
+        eff_label = legal_label
+        if not eff_label:
+            mapped = _extract_legal_terms(tok)
+            if mapped:
+                eff_label = mapped[0]
+        rec = cand.get(low)
+        if rec is None:
+            cand[low] = {
+                "text": tok,
+                "score": weight,
+                "legal_label": eff_label,
+                "sources": {source},
+                "structural": structural,
+            }
+        else:
+            # Prefer mixed-case / uppercase original form over all-lowercase
+            if any(c.isupper() for c in tok) and not any(c.isupper() for c in rec["text"]):
+                rec["text"] = tok
+            if source not in rec["sources"]:
+                rec["score"] += weight
+                rec["sources"].add(source)
+            else:
+                rec["score"] = max(rec["score"], weight)
+            if eff_label and not rec["legal_label"]:
+                rec["legal_label"] = eff_label
+            if structural:
+                rec["structural"] = True
+
+    # Channel 4: BOSS raw skill tags (high signal)
+    raw_skills: list[str] = []
+    d_skills = detail.get("skill_tags")
+    if isinstance(d_skills, list):
+        raw_skills.extend(str(x or "").strip() for x in d_skills)
+    for src in (job.get("skills"), job.get("tags"), detail.get("tags_list")):
+        if isinstance(src, list):
+            raw_skills.extend(str(x or "").strip() for x in src)
+        elif isinstance(src, str) and src.strip():
+            raw_skills.extend(s.strip() for s in re.split(r"[,，、/|；;\n]+", src) if s.strip())
+    for sk in raw_skills:
+        _add(sk, 3.4, "skill_tag", trim=False, structural=True)
+
+    for sec_name, sec_text_raw, sec_w in section_specs:
+        if not sec_text_raw:
+            continue
+        sec_text = unicodedata.normalize("NFKC", sec_text_raw)
+        # Channel 1: Original spans of legal vocabulary terms
+        for raw_span, lbl in _extract_legal_spans(sec_text):
+            _add(raw_span, sec_w, sec_name, legal_label=lbl, trim=False)
+
+        # Channel 3a: Mixed English+Chinese & specialized tech phrases
+        for m in _RAW_KW_MIXED_TECH_RE.finditer(sec_text):
+            _add(m.group(0), sec_w + 0.6, sec_name, trim=True, structural=True)
+
+        # Channel 3b: Quoted / bracketed key entities
+        for m in _RAW_KW_QUOTED_RE.finditer(sec_text):
+            _add(m.group(1), sec_w + 0.8, sec_name, trim=True, structural=True)
+
+        # Channel 3c: Enumeration items separated by '、' (clause-safe, never slice mid-word)
+        for clause in _RAW_KW_CLAUSE_SPLIT_RE.split(sec_text):
+            if "、" not in clause:
+                continue
+            parts = [p.strip() for p in clause.split("、") if p.strip()]
+            if len(parts) < 2:
+                continue
+            for part in parts:
+                if len(part) <= 10:
+                    _add(part, sec_w + 0.4, sec_name, trim=True, structural=True)
+
+        # Channel 2: Duty/req verb-object core business phrases (only keep crisp <=14 char phrases)
+        if sec_name in ("duty_text", "req_main"):
+            for m in _RAW_KW_VERB_OBJ_RE.finditer(sec_text):
+                frag = m.group(1).strip()
+                if len(frag) <= 14:
+                    _add(frag, sec_w + 0.3, sec_name, trim=True, structural=False)
+
+    # Frequency boost & structural bonus
+    for low, rec in cand.items():
+        if full_lower and len(low) >= 2:
+            cnt = full_lower.count(low)
+            if cnt >= 2:
+                rec["score"] += min(2.0, 0.7 * (cnt - 1))
+        if rec["structural"]:
+            rec["score"] += 0.5
+        # Slight bonus for informative 3-7 char compound phrases over bare 2-char generic words
+        if 3 <= len(rec["text"]) <= 8:
+            rec["score"] += 0.25
+
+    ranked = sorted(
+        cand.values(),
+        key=lambda r: (-r["score"], -len(r["text"]), r["text"]),
+    )
+
+    # Substring deduplication: prefer more specific compound phrase or higher-scored term
+    selected: list[dict[str, Any]] = []
+    for item in ranked:
+        low = re.sub(r"\s+", "", item["text"]).lower()
+        skip = False
+        replace_idx = -1
+        for i, prev in enumerate(selected):
+            p_low = re.sub(r"\s+", "", prev["text"]).lower()
+            if low == p_low:
+                skip = True
+                break
+            # New item is a shorter substring of an already selected more-specific phrase
+            if low in p_low and len(p_low) - len(low) <= 6:
+                skip = True
+                break
+            # New item is a slightly longer, more specific phrase wrapping an already selected short term
+            if p_low in low and len(low) - len(p_low) <= 5 and item["score"] >= prev["score"] - 1.2:
+                replace_idx = i
+                break
+        if skip:
+            continue
+        if replace_idx >= 0:
+            selected[replace_idx] = item
+        else:
+            selected.append(item)
+        if len(selected) >= 12:
+            break
+
+    return [
+        {
+            "text": s["text"],
+            "legal_label": s["legal_label"],
+            "sources": sorted(s["sources"]),
+            "score": round(s["score"], 2),
+        }
+        for s in selected
+    ]
+
+
+def _build_greeting_keywords(
+    *,
+    job: dict[str, Any],
+    detail: dict[str, Any],
+    sections: dict[str, str],
+    jd_legal_terms: list[str],
+    domain_tags: list[str],
+    forbidden_hits: list[str],
+    overseas_hard: bool,
+    persona_info: dict[str, Any],
+    pool: dict[str, Any],
+) -> dict[str, Any]:
+    """Build direct raw JD high-value keywords + template safety coloring for custom greetings (V3.2.2)."""
+    title_terms = set(_extract_legal_terms(sections.get("title_and_tags") or ""))
+    duty_terms = set(_extract_legal_terms(sections.get("duty_text") or ""))
+    req_terms = set(_extract_legal_terms(sections.get("req_main") or ""))
+    bonus_terms = set(_extract_legal_terms(sections.get("bonus_text") or ""))
+
+    vocab_order = {label: idx for idx, (label, _zh, _asc) in enumerate(_LEGAL_VOCAB)}
+    candidate_terms: list[str] = list(jd_legal_terms)
+    for kw in bonus_terms:
+        if kw not in candidate_terms:
+            candidate_terms.append(kw)
+
+    base_weights: dict[str, float] = {}
+    for kw in candidate_terms:
+        w = 0.0
+        if kw in title_terms:
+            w += 3.0
+        if kw in duty_terms:
+            w += 2.0
+        if kw in req_terms:
+            w += 1.5
+        if kw in bonus_terms:
+            w += 0.8
+        base_weights[kw] = w if w > 0.0 else 0.8
+
+    all_ranked = sorted(
+        candidate_terms,
+        key=lambda kw: (-base_weights.get(kw, 0.0), vocab_order.get(kw, 999)),
+    )
+
+    fb_list = list(forbidden_hits[:6])
+    if overseas_hard and not any("海外" in x or "出海" in x for x in fb_list):
+        fb_list.append("海外/外语硬要求")
+
+    raw_items = _extract_raw_jd_keywords(
+        job=job,
+        detail=detail,
+        sections=sections,
+        forbidden_hits=fb_list,
+    )
+
+    master_terms_map = pool.get("master_terms") or _COLD_START_TEMPLATE_TERMS
+    master_prim_map = pool.get("master_primary_terms") or _COLD_START_PRIMARY_TERMS
+    master_mod_map = pool.get("master_modules") or _COLD_START_TEMPLATE_MODULES
+    req_mods = [m for m in (persona_info.get("module_needs") or []) if m != "overseas_hard"]
+
+    by_template: dict[str, dict[str, Any]] = {}
+    for tpl in TEMPLATE_IDS:
+        t_vocab = master_terms_map.get(tpl, _COLD_START_TEMPLATE_TERMS[tpl])
+        p_vocab = master_prim_map.get(tpl, _COLD_START_PRIMARY_TERMS[tpl]) & t_vocab
+        t_mods = master_mod_map.get(tpl, _COLD_START_TEMPLATE_MODULES[tpl])
+
+        matched = sorted(
+            [kw for kw in all_ranked if kw in t_vocab],
+            key=lambda kw: (-(base_weights.get(kw, 0.0) + (0.6 if kw in p_vocab else 0.0)), vocab_order.get(kw, 999)),
+        )[:8]
+        patchable = [
+            kw for kw in all_ranked
+            if kw not in t_vocab and kw in _PATCHABLE_LEGAL_SET
+        ]
+        for mod_id in req_mods:
+            if mod_id not in t_mods:
+                mod_lbl = _MODULE_DISPLAY_LABELS.get(mod_id, mod_id)
+                if mod_lbl not in matched and mod_lbl not in patchable:
+                    patchable.append(mod_lbl)
+
+        # Color raw JD keywords by safety/coverage against this template
+        colored_items: list[dict[str, str]] = []
+        for r_item in raw_items:
+            lbl = r_item["legal_label"]
+            if lbl and lbl in t_vocab:
+                kind = "matched"
+                hint = f"JD 原文词（{tpl} 已覆盖 {lbl}，放心直写）"
+            elif lbl and lbl in _PATCHABLE_LEGAL_SET:
+                kind = "patchable"
+                hint = f"JD 原文词（{tpl} 未重点写，事实库可补 {lbl}）"
+            else:
+                kind = "jd_raw"
+                hint = "JD 原文业务/场景词（写话术时精准呼应对方场景）"
+            colored_items.append({
+                "text": r_item["text"],
+                "kind": kind,
+                "hint": hint,
+            })
+
+        by_template[tpl] = {
+            "items": colored_items,
+            "matched": matched,
+            "patchable": patchable[:5],
+        }
+
+    skill_tags = _extract_supplemental_skill_tags(
+        job,
+        detail,
+        set(all_ranked),
+        domain_tags,
+        fb_list,
+    )
+
+    return {
+        "raw_items": raw_items,
+        "domain_tags": list(domain_tags[:4]),
+        "skill_tags": skill_tags,
+        "by_template": by_template,
+        "forbidden": fb_list,
+        "all_ranked": all_ranked[:10],
+    }
+
+
 def evaluate_job_match(
     job: dict[str, Any],
     detail: dict[str, Any] | None = None,
@@ -1795,6 +2257,18 @@ def evaluate_job_match(
         "F4_penalty": best_sub["F4_penalty"],
     }
 
+    greeting_keywords = _build_greeting_keywords(
+        job=j,
+        detail=d,
+        sections=sections,
+        jd_legal_terms=jd_legal_terms,
+        domain_tags=domain_tags,
+        forbidden_hits=forbidden_hits,
+        overseas_hard=overseas_hard,
+        persona_info=persona_info,
+        pool=pool,
+    )
+
     hard_fail_labels = [hf["summary"] for hf in hard_fails]
     reason_parts: list[str] = []
     if persona_info["mode"] == "hybrid" and persona_info["secondary"]:
@@ -1828,6 +2302,7 @@ def evaluate_job_match(
         "route_label": ROUTE_TIER_LABELS[route_tier],
         "persona": persona_payload,
         "fit_scores": fit_scores,
+        "greeting_keywords": greeting_keywords,
         "template_scores": template_scores,
         # Backward-compatible sub_scores mapping for legacy callers
         "sub_scores": {

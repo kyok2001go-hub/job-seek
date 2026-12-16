@@ -211,26 +211,28 @@ def _make_run_with_rpr(
     bold: bool | None = None,
     tab: bool = False,
     bold_color: str = "000000",
+    color: str | None = None,
 ) -> Any:
     r = OxmlElement("w:r")
-    if base_rpr is not None or bold is not None:
+    if base_rpr is not None or bold is not None or color is not None:
         rpr = deepcopy(base_rpr) if base_rpr is not None else OxmlElement("w:rPr")
+        target_color = color if color is not None else (bold_color if bold is True and bold_color else None)
         if bold is True:
             if rpr.find(qn("w:b")) is None:
                 rpr.append(OxmlElement("w:b"))
-            if bold_color:
-                col = rpr.find(qn("w:color"))
-                if col is None:
-                    col = OxmlElement("w:color")
-                    rpr.append(col)
-                col.set(qn("w:val"), bold_color)
-                for attr in (qn("w:themeColor"), qn("w:themeTint"), qn("w:themeShade")):
-                    if attr in col.attrib:
-                        del col.attrib[attr]
         elif bold is False:
             b_el = rpr.find(qn("w:b"))
             if b_el is not None:
                 rpr.remove(b_el)
+        if target_color:
+            col = rpr.find(qn("w:color"))
+            if col is None:
+                col = OxmlElement("w:color")
+                rpr.append(col)
+            col.set(qn("w:val"), target_color)
+            for attr in (qn("w:themeColor"), qn("w:themeTint"), qn("w:themeShade")):
+                if attr in col.attrib:
+                    del col.attrib[attr]
         r.append(rpr)
 
     if tab:
@@ -484,7 +486,15 @@ def _render_experience_paragraphs(
             sp = deepcopy(styles["summary_p"])
             if bullets:
                 _ensure_keep_next(sp)
-            sp.append(_make_run_with_rpr(summary_text, styles["summary_rpr"], bold=False))
+            # 无项目符号短句，沿用正文颜色以保证清晰可读
+            for seg_text, is_bold in split_bullet_runs(summary_text):
+                sp.append(
+                    _make_run_with_rpr(
+                        seg_text,
+                        styles["summary_rpr"],
+                        bold=True if is_bold else False,
+                    )
+                )
             out.append(sp)
 
         for b_text in bullets:
@@ -713,6 +723,40 @@ _HEADER_DEGREE_ONLY = frozenset({"本科", "硕士", "博士", "大专", "研究
 _HEADER_CONTACT_RE = re.compile(r"(?:@|1\d{2}[-\s]?\d{4}[-\s]?\d{4}|\d{7,}|电话|手机|邮箱|微信)")
 
 
+def _visual_cjk_units(text: str) -> float:
+    """Estimate line width in CJK-character units (CJK/fullwidth=1.0, ASCII=0.55)."""
+    units = 0.0
+    for ch in text:
+        if ord(ch) > 127:
+            units += 1.0
+        else:
+            units += 0.55
+    return units
+
+
+def _format_header_tagline_lines(tagline: str, *, max_first_line_units: float = 25.0) -> str:
+    """Insert a natural line break after Chinese punctuation (，/、/；) so Word won't split words mid-token."""
+    clean = str(tagline or "").strip()
+    if not clean or "\n" in clean:
+        return clean
+    if _visual_cjk_units(clean) <= max_first_line_units:
+        return clean
+
+    best_idx = -1
+    cum = 0.0
+    for idx, ch in enumerate(clean):
+        cum += 1.0 if ord(ch) > 127 else 0.55
+        if ch in ("，", "、", "；", ",", ";") and 6.0 <= cum <= max_first_line_units:
+            best_idx = idx + 1
+
+    if best_idx > 0 and best_idx < len(clean):
+        head = clean[:best_idx].rstrip()
+        tail = clean[best_idx:].lstrip()
+        if head and tail:
+            return f"{head}\n{tail}"
+    return clean
+
+
 def _replace_span_in_t_nodes(t_nodes: list[Any], span_start: int, span_end: int, replacement: str) -> bool:
     """Replace character range [span_start, span_end) across fragmented <w:t> runs while preserving first run's rPr."""
     pos = 0
@@ -730,6 +774,24 @@ def _replace_span_in_t_nodes(t_nodes: list[Any], span_start: int, span_end: int,
         if not placed:
             new_val = pre + replacement + suf
             placed = True
+            if "\n" in new_val and t_el.getparent() is not None:
+                parts = new_val.split("\n")
+                t_el.text = parts[0]
+                if parts[0].startswith(" ") or parts[0].endswith(" "):
+                    t_el.set(xml_space, "preserve")
+                parent_r = t_el.getparent()
+                insert_pos = list(parent_r).index(t_el) + 1
+                for part in parts[1:]:
+                    br_el = OxmlElement("w:br")
+                    parent_r.insert(insert_pos, br_el)
+                    insert_pos += 1
+                    nt = OxmlElement("w:t")
+                    nt.text = part
+                    if part.startswith(" ") or part.endswith(" "):
+                        nt.set(xml_space, "preserve")
+                    parent_r.insert(insert_pos, nt)
+                    insert_pos += 1
+                continue
         else:
             new_val = pre + suf
         t_el.text = new_val
@@ -807,7 +869,8 @@ def _inject_header_tagline(doc: Document, header_tagline: str) -> int:
             break
 
         if target_span is not None:
-            if _replace_span_in_t_nodes(t_nodes, target_span[0], target_span[1], clean_tagline):
+            formatted_tagline = _format_header_tagline_lines(clean_tagline)
+            if _replace_span_in_t_nodes(t_nodes, target_span[0], target_span[1], formatted_tagline):
                 updated += 1
 
     return updated
@@ -1013,6 +1076,169 @@ def verify_pdf_ats_text(
     }
 
 
+_WIDOW_BULLET_STARTS = ("⚫", "●", "•", "▪", "·", "-", "–")
+
+
+def detect_pdf_widow_lines(
+    pdf_path: Path,
+    *,
+    min_tail_chars: int = 4,
+) -> list[dict[str, Any]]:
+    """Detect wrapped paragraphs whose final visual line has fewer than min_tail_chars visible chars."""
+    pdf_path = Path(pdf_path)
+    if not pdf_path.is_file():
+        return []
+
+    import pymupdf
+
+    widows: list[dict[str, Any]] = []
+    with pymupdf.open(str(pdf_path)) as doc:
+        for pno, page in enumerate(doc, 1):
+            page_width = float(page.rect.width or 595.0)
+            wrap_threshold = page_width * 0.76
+            raw_lines: list[tuple[float, float, float, float, str]] = []
+            for b in page.get_text("dict").get("blocks", []):
+                if b.get("type") != 0:
+                    continue
+                for ln in b.get("lines", []):
+                    txt = "".join(sp.get("text", "") for sp in ln.get("spans", "")).strip()
+                    if not txt:
+                        continue
+                    x0, y0, x1, y1 = ln.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                    raw_lines.append((float(y0), float(x0), float(x1), float(y1), txt))
+
+            raw_lines.sort(key=lambda t: (round(t[0], 1), t[1]))
+            rows: list[dict[str, Any]] = []
+            for y0, x0, x1, y1, txt in raw_lines:
+                if rows and abs(y0 - rows[-1]["y0"]) <= 3.0:
+                    rows[-1]["txt"] += "  " + txt
+                    rows[-1]["x1"] = max(rows[-1]["x1"], x1)
+                    rows[-1]["y1"] = max(rows[-1]["y1"], y1)
+                    rows[-1]["cols"] += 1
+                else:
+                    rows.append({"y0": y0, "y1": y1, "x0": x0, "x1": x1, "txt": txt, "cols": 1})
+
+            paras: list[list[dict[str, Any]]] = []
+            cur: list[dict[str, Any]] = []
+            for r in rows:
+                txt = r["txt"]
+                is_new = False
+                if not cur:
+                    is_new = True
+                elif r["cols"] > 1 or cur[-1]["cols"] > 1:
+                    is_new = True
+                elif txt.startswith(_WIDOW_BULLET_STARTS):
+                    is_new = True
+                else:
+                    gap = r["y0"] - cur[-1]["y1"]
+                    h = max(8.0, cur[-1]["y1"] - cur[-1]["y0"])
+                    if gap > h * 0.85 or cur[-1]["x1"] < wrap_threshold:
+                        is_new = True
+                if is_new and cur:
+                    paras.append(cur)
+                    cur = []
+                cur.append(r)
+            if cur:
+                paras.append(cur)
+
+            for p in paras:
+                if len(p) < 2:
+                    continue
+                last_txt = p[-1]["txt"].strip()
+                core = re.sub(r"[\s。；，、！？,.!?;:：）\)」』】]+$", "", last_txt)
+                core = re.sub(r"\s+", "", core)
+                if 0 < len(core) < min_tail_chars:
+                    widows.append(
+                        {
+                            "page": pno,
+                            "tail_chars": len(core),
+                            "last_line": last_txt,
+                            "para_head": p[0]["txt"][:32],
+                        }
+                    )
+    return widows
+
+
+def export_pdf_to_single_image(
+    pdf_path: Path,
+    output_image: Path,
+    *,
+    dpi: int = 200,
+    seamless: bool = False,
+) -> Path:
+    """Render all PDF pages via PyMuPDF and stitch vertically into one PNG via Pillow.
+
+    Default (seamless=False): preserves full original page margins with a subtle 1px divider between pages.
+    """
+    pdf_path = Path(pdf_path)
+    output_image = Path(output_image)
+    if not pdf_path.is_file():
+        raise FileNotFoundError(f"PDF 文件不存在，无法导出图片: {pdf_path}")
+
+    import pymupdf
+    from PIL import Image, ImageChops, ImageDraw
+
+    safe_dpi = max(72, min(400, int(dpi or 200)))
+    inter_pad = max(10, int(round(safe_dpi * 0.08)))
+    bottom_pad = max(36, int(round(safe_dpi * 0.42)))
+
+    page_images: list[Any] = []
+    with pymupdf.open(str(pdf_path)) as doc:
+        for page in doc:
+            pix = page.get_pixmap(dpi=safe_dpi, alpha=False)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            page_images.append(img)
+
+    if not page_images:
+        raise RuntimeError(f"PDF 无可渲染页面: {pdf_path}")
+
+    slices: list[Any] = []
+    total_pages = len(page_images)
+    for idx, img in enumerate(page_images):
+        w, h = img.size
+        if not seamless:
+            slices.append(img)
+            continue
+        white_bg = Image.new("RGB", (w, h), (255, 255, 255))
+        diff_mask = ImageChops.difference(img, white_bg).convert("L").point(lambda v: 255 if v > 8 else 0)
+        bbox = diff_mask.getbbox()
+        if bbox is None:
+            if total_pages == 1:
+                slices.append(img)
+            continue
+        _left, top_y, _right, bottom_y = bbox
+        is_first = idx == 0
+        is_last = idx == total_pages - 1
+        crop_top = 0 if is_first else max(0, top_y - inter_pad)
+        crop_bottom = min(h, bottom_y + (bottom_pad if is_last else inter_pad))
+        if crop_bottom > crop_top:
+            slices.append(img.crop((0, crop_top, w, crop_bottom)))
+
+    if not slices:
+        slices = [page_images[0]]
+
+    divider_h = 2 if (not seamless and len(slices) > 1) else 0
+    canvas_w = max(s.width for s in slices)
+    canvas_h = sum(s.height for s in slices) + divider_h * max(0, len(slices) - 1)
+    canvas = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
+    draw = ImageDraw.Draw(canvas) if divider_h > 0 else None
+    y_cursor = 0
+    for idx, s in enumerate(slices):
+        canvas.paste(s, (0, y_cursor))
+        y_cursor += s.height
+        if divider_h > 0 and idx < len(slices) - 1 and draw is not None:
+            margin_x = int(canvas_w * 0.04)
+            draw.rectangle(
+                [margin_x, y_cursor, canvas_w - margin_x, y_cursor + divider_h - 1],
+                fill=(226, 232, 240),
+            )
+            y_cursor += divider_h
+
+    output_image.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(str(output_image), format="PNG", optimize=True, dpi=(safe_dpi, safe_dpi))
+    return output_image
+
+
 def sanitize_filename_part(text: str) -> str:
     """Sanitize a filename segment by stripping illegal path characters and extra whitespace."""
     cleaned = re.sub(r'[\\/:*?"<>|\r\n]+', "-", str(text or ""))
@@ -1119,7 +1345,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--role", default="", help="目标岗位名称（用于自动生成输出文件名）")
     parser.add_argument("--facts", default=str(DEFAULT_FACTS), help="事实总库路径（模板缺姓名/手机号时回退读取）")
     parser.add_argument("--output-pdf", default=None, help="输出 .pdf 路径（默认同目录同名 .pdf）")
+    parser.add_argument("--output-image", default=None, help="输出单图长图 .png 路径（默认同目录同名 .png）")
     parser.add_argument("--no-pdf", action="store_true", help="仅生成 .docx，不调用 Word 导出 .pdf")
+    parser.add_argument("--no-image", action="store_true", help="跳过单图长图 .png 导出")
+    parser.add_argument("--image-dpi", type=int, default=200, help="单图长图导出分辨率 DPI（默认 200）")
     parser.add_argument("--max-pages", type=int, default=None, help="目标最大页数，超出则返回告警退出码 2")
     parser.add_argument("--verify-keywords", default=None, help="导出 PDF 后需回抽验证的关键词（逗号/顿号分隔）")
     parser.add_argument("--strict-ats", action="store_true", help="PDF ATS 文本层校验失败时返回退出码 3")
@@ -1148,6 +1377,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     output_pdf = Path(args.output_pdf) if args.output_pdf else output_docx.with_suffix(".pdf")
+    output_image = Path(args.output_image) if args.output_image else output_pdf.with_suffix(".png")
 
     try:
         info = assemble_docx(input_path, template_path, output_docx)
@@ -1159,6 +1389,8 @@ def main(argv: list[str] | None = None) -> int:
     page_count: int | None = None
     over_page = False
     pdf_result_path = ""
+    image_result_path = ""
+    widow_lines: list[dict[str, Any]] = []
     ats_check: dict[str, Any] = {
         "checked": False,
         "ok": True,
@@ -1190,12 +1422,30 @@ def main(argv: list[str] | None = None) -> int:
                     f"缺失公司={ats_check['missing_companies']}, "
                     f"缺失关键词={ats_check['missing_keywords_in_pdf']}"
                 )
+            widow_lines = detect_pdf_widow_lines(output_pdf, min_tail_chars=4)
+            for wl in widow_lines:
+                warnings.append(
+                    f"排版寡行提醒：第 {wl['page']} 页「{wl['para_head']}…」末行仅 {wl['tail_chars']} 字"
+                    f"（{wl['last_line']}），建议精简 2–5 字避免末行孤字。"
+                )
+            if not args.no_image and output_pdf.is_file():
+                try:
+                    exported_img = export_pdf_to_single_image(
+                        output_pdf,
+                        output_image,
+                        dpi=args.image_dpi,
+                        seamless=False,
+                    )
+                    image_result_path = str(exported_img.resolve())
+                except Exception as img_exc:
+                    warnings.append(f"单图长图导出失败（不影响 .docx / .pdf 交付）: {img_exc}")
         except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
             warnings.append(f"PDF 导出失败（已保留 .docx 存档，可手动打开另存为 PDF）: {exc}")
 
     result = {
         "docx_path": info["docx_path"],
         "pdf_path": pdf_result_path,
+        "image_path": image_result_path,
         "mode": info["mode"],
         "work_count": info["work_count"],
         "project_count": info["project_count"],
@@ -1203,6 +1453,7 @@ def main(argv: list[str] | None = None) -> int:
         "max_pages": args.max_pages,
         "over_page": over_page,
         "ats_check": ats_check,
+        "widow_lines": widow_lines,
         "warnings": warnings,
     }
 
@@ -1212,6 +1463,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[OK] 已生成 Word 简历 ({info['mode']}): {result['docx_path']}")
         if pdf_result_path:
             print(f"[OK] 已导出 PDF ({page_count} 页): {pdf_result_path}")
+        if image_result_path:
+            print(f"[OK] 已导出单图长图: {image_result_path}")
         for w in warnings:
             print(f"[WARN] {w}", file=sys.stderr)
 

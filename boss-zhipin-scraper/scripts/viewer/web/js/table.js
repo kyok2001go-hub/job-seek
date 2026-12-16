@@ -89,7 +89,7 @@ export function renderStats() {
   const closedCount = state.filteredRows.filter(r => r.diff && r.diff.change_type === "CLOSED").length;
   const activeTodayCount = state.filteredRows.filter(r => r.activeScore >= 8).length;
   const hasSignals = state.filteredRows.some(r => r.signal !== null);
-  const tierACount = state.filteredRows.filter(r => r.signalTier === "A").length;
+  const tierBestCount = state.filteredRows.filter(r => r.signalTier === "优").length;
   const flaggedCount = state.filteredRows.filter(r => r.signal && Array.isArray(r.signal.flags) && r.signal.flags.length > 0).length;
   const starredCount = state.filteredRows.filter(r => getAnnotation(r.annKey).starred).length;
   const greetedCount = state.filteredRows.filter(r => getAnnotation(r.annKey).status === "已打招呼待回复").length;
@@ -111,7 +111,7 @@ export function renderStats() {
   }
   items.push(["今日内活跃", `${activeTodayCount} 条`]);
   if (hasSignals) {
-    items.push(["A 级高价值", `${tierACount} 条`]);
+    items.push(["优 · 高价值", `${tierBestCount} 条`]);
     items.push(["风险红旗", `${flaggedCount} 条`]);
   }
   const hasMatches = state.filteredRows.some(r => r.match !== null);

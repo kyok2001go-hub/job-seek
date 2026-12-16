@@ -3,13 +3,13 @@
 用法示例:
   python filter_jobs.py --jobs boss_jobs_X.json --details boss_details_X_all.json \
       --min-salary 25 --districts 南山,宝安 --max-active 3日内活跃 \
-      --min-tier B --exclude-flags ZOMBIE_ACTIVE,AGENCY_OUTSOURCE --sort-by-signal
+      --min-tier 良 --exclude-flags ZOMBIE_ACTIVE,AGENCY_OUTSOURCE --sort-by-signal
 
 筛选规则:
   --min-salary     最低月薪下限(K)，取薪资区间的下限比较，如 "25-50K·14薪" 的下限是 25
   --districts      区域(逗号分隔)，匹配 location 里的区名，如 "深圳·南山区·科技园"
   --max-active     HR 活跃度至少达到该档位(含)，档位从高到低见 ACTIVE_LEVELS
-  --min-tier       最低有效性评级(A/B/C/D)
+  --min-tier       最低有效性评级(优/良/中/差)
   --min-score      最低有效性评分(0-100)
   --exclude-flags  排除指定风险红旗(逗号分隔，或传 all 排除全部红旗)
 区域为空("深圳··")的岗位不进主结果，单独输出到 *_unknown_district.csv 供人工确认。
@@ -34,6 +34,7 @@ from scripts.job_viewer import (  # noqa: E402
 
 ACTIVE_LEVELS = ["在线", "刚刚活跃", "今日活跃", "3日内活跃", "本周活跃",
                  "2周内活跃", "本月活跃", "2月内活跃", "3月内活跃", "半年前活跃"]
+LEGACY_TIER_ALIAS = {"A": "优", "B": "良", "C": "中", "D": "差"}
 
 COLUMNS = [
     "title", "company", "salary", "min_k", "location", "boss_active_status",
@@ -149,7 +150,8 @@ def filter_and_score_jobs(
     signals = evaluate_dataset_signals(jobs_list, details_list, history_stats=history_stats)
     district_terms = [s.strip() for s in re.split(r"[,，、]", districts or "") if s.strip()]
     active_limit = ACTIVE_LEVELS.index(max_active) if max_active else None
-    min_tier_rank = SIGNAL_TIER_ORDER[min_tier] if min_tier else None
+    min_tier_norm = LEGACY_TIER_ALIAS.get(min_tier, min_tier) if min_tier else None
+    min_tier_rank = SIGNAL_TIER_ORDER[min_tier_norm] if min_tier_norm else None
 
     exclude_all = False
     excluded_set = set()
@@ -233,7 +235,12 @@ def main(argv=None):
     p.add_argument("--min-salary", type=float, default=None, help="最低月薪下限 K")
     p.add_argument("--districts", default=None, help="区域，逗号分隔，如 南山,宝安")
     p.add_argument("--max-active", default=None, choices=ACTIVE_LEVELS, help="HR 活跃度最低档位(含)")
-    p.add_argument("--min-tier", default=None, choices=["A", "B", "C", "D"], help="最低有效性评级(A/B/C/D)")
+    p.add_argument(
+        "--min-tier",
+        default=None,
+        choices=["优", "良", "中", "差", "A", "B", "C", "D"],
+        help="最低有效性评级(优/良/中/差，兼容旧值 A/B/C/D)",
+    )
     p.add_argument("--min-score", type=float, default=None, help="最低有效性评分(0-100)")
     p.add_argument("--exclude-flags", default=None, help="排除指定风险红旗代码(逗号分隔，或传 all)")
     p.add_argument("--history-dir", default=None, help="历史快照目录(默认使用 --jobs 所在目录)")

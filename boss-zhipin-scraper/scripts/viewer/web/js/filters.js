@@ -105,7 +105,7 @@ export const MULTI_FILTERS = [
     selectAllBtn: el.signalSelectAllBtn,
     clearBtn: el.signalClearBtn,
     list: el.signalFilterList,
-    optionLabel: (val) => `${val} 级`,
+    optionLabel: (val) => val,
   },
   {
     key: "matchTemplate",
@@ -308,7 +308,7 @@ export function refreshDynamicFilters() {
   state.availableExps = sortExpValues(exps);
   state.availableDegrees = sortDegreeValues(degrees);
   state.availableActives = sortActiveValues(actives);
-  state.availableSignals = ["A", "B", "C", "D"];
+  state.availableSignals = ["优", "良", "中", "差"];
   state.availableMatchTemplates = ["M1", "M2", "M3", "NONE"];
   state.availableMatchTiers = ["DIRECT_SEND", "PATCH_REUSE", "FULL_TAILOR", "SKIP"];
   state.availableStatuses = [...PROCESS_STATUS_VALUES];

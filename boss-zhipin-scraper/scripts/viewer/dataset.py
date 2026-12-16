@@ -246,19 +246,34 @@ def _parse_exact_dt(filename="", scraped_at="", path=None):
     return None
 
 
-def _resolve_latest_scraped_info(batch_dt, batch_fname, detail_rec, detail_fname, resolved_dir):
+def _resolve_job_record_dt(job_rec, fallback_dt):
+    """Resolve per-job capture timestamp, preferring item-level saved_at for cumulative batches (e.g. extension)."""
+    if isinstance(job_rec, dict):
+        saved_raw = str(job_rec.get("saved_at") or "").strip()
+        if saved_raw:
+            saved_dt = _parse_exact_dt("", saved_raw)
+            if saved_dt is not None:
+                return saved_dt
+    return fallback_dt
+
+
+def _resolve_latest_scraped_info(batch_dt, batch_fname, detail_rec, detail_fname, resolved_dir, job_rec=None):
     """聚合单条岗位在列表批次、详情文件与定点刷新中的最新抓取时间与来源说明。"""
     candidates = []
-    if batch_dt is not None:
-        candidates.append((batch_dt, 0, "列表批次", batch_fname or ""))
+    has_item_saved_at = isinstance(job_rec, dict) and bool(str(job_rec.get("saved_at") or "").strip())
+    effective_batch_dt = _resolve_job_record_dt(job_rec, batch_dt)
+    if effective_batch_dt is not None:
+        batch_src_label = "插件收藏" if has_item_saved_at else "列表批次"
+        candidates.append((effective_batch_dt, 0, batch_src_label, batch_fname or ""))
 
     detail_rec = detail_rec if isinstance(detail_rec, dict) else {}
     refreshed_raw = str(detail_rec.get("refreshed_at") or "").strip()
     if refreshed_raw:
         ref_dt = _parse_exact_dt("", refreshed_raw)
         if ref_dt is not None:
-            candidates.append((ref_dt, 2, "定点刷新", detail_fname or "定点刷新"))
-    elif detail_fname:
+            ref_label = "插件收藏" if detail_fname == "boss_details_extension_saved.json" else "定点刷新"
+            candidates.append((ref_dt, 2, ref_label, detail_fname or ref_label))
+    elif detail_fname and detail_fname != "boss_details_extension_saved.json":
         detail_path = os.path.join(resolved_dir, detail_fname) if resolved_dir else None
         det_dt = _parse_exact_dt(detail_fname, detail_rec.get("scraped_at", ""), path=detail_path)
         if det_dt is not None:
@@ -560,12 +575,16 @@ def load_dataset(result_dir, jobs_filename=None, details_filename=None, compare_
             else:
                 change_type = "UNCHANGED"
 
+            item_dt = _resolve_job_record_dt(job, batch["exact_dt"])
+            item_dt_text = item_dt.strftime("%Y-%m-%d %H:%M") if item_dt is not None else batch["dt_text"]
+
             scraped_info = _resolve_latest_scraped_info(
-                batch["exact_dt"],
+                item_dt,
                 batch["filename"],
                 cur_det,
                 latest_detail_src_map.get(key, ""),
                 resolved_dir,
+                job_rec=job,
             )
 
             diff_map[key] = {
@@ -577,8 +596,8 @@ def load_dataset(result_dir, jobs_filename=None, details_filename=None, compare_
                 "merge_meta": {
                     "source_files": [batch["filename"]],
                     "source_keywords": [meta["keyword"]] if meta.get("keyword") else [],
-                    "first_seen_at": batch["dt_text"],
-                    "last_seen_at": batch["dt_text"],
+                    "first_seen_at": item_dt_text,
+                    "last_seen_at": item_dt_text,
                     "seen_count": 1,
                     "latest_file": batch["filename"],
                 },
@@ -667,11 +686,13 @@ def load_dataset(result_dir, jobs_filename=None, details_filename=None, compare_
                 continue
             key = _job_identity_key(job, idx)
             merged_by_key[key] = job
+            item_dt = _resolve_job_record_dt(job, b["exact_dt"])
+            item_dt_text = item_dt.strftime("%Y-%m-%d %H:%M") if item_dt is not None else b["dt_text"]
             history_per_key.setdefault(key, []).append({
                 "filename": b["filename"],
                 "keyword": kw,
-                "dt_text": b["dt_text"],
-                "exact_dt": b["exact_dt"],
+                "dt_text": item_dt_text,
+                "exact_dt": item_dt,
                 "job": job,
             })
 
@@ -733,12 +754,17 @@ def load_dataset(result_dir, jobs_filename=None, details_filename=None, compare_
         else:
             change_type = "UNCHANGED"
 
+        latest_hist = max(
+            hist,
+            key=lambda h: (h["exact_dt"] is not None, h["exact_dt"] or datetime.min),
+        ) if hist else None
         scraped_info = _resolve_latest_scraped_info(
-            hist[-1]["exact_dt"] if hist else None,
-            hist[-1]["filename"] if hist else "",
+            latest_hist["exact_dt"] if latest_hist else None,
+            latest_hist["filename"] if latest_hist else "",
             cur_det,
             latest_detail_src_map.get(key, ""),
             resolved_dir,
+            job_rec=latest_hist["job"] if latest_hist else cur_job,
         )
 
         diff_map[key] = {

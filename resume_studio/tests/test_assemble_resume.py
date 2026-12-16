@@ -200,7 +200,65 @@ class AssembleResumeTests(unittest.TestCase):
 
             self.assertIsNotNone(header_p._p.find(f"{qn('w:pPr')}/{qn('w:keepNext')}"))
             self.assertIsNotNone(summary_p._p.find(f"{qn('w:pPr')}/{qn('w:keepNext')}"))
+            self.assertIsNone(summary_p._p.find(f"{qn('w:pPr')}/{qn('w:numPr')}"))
             self.assertIsNone(last_bullet_p._p.find(f"{qn('w:pPr')}/{qn('w:keepNext')}"))
+
+    def test_detect_pdf_widow_lines_flags_short_tail_and_passes_full_tail(self):
+        import pymupdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = pathlib.Path(tmp) / "widow_test.pdf"
+            doc = pymupdf.open()
+            page = doc.new_page(width=595, height=842)
+            # Simulated wrapped bullet whose first line reaches near right margin and tail has only 2 chars
+            page.insert_text((30, 80), "A" * 80, fontsize=10.5)
+            page.insert_text((40, 96), "40%.", fontsize=10.5)
+            # Simulated wrapped paragraph with a healthy tail (>= 4 chars)
+            page.insert_text((30, 140), "B" * 80, fontsize=10.5)
+            page.insert_text((40, 156), "healthy tail line.", fontsize=10.5)
+            doc.save(str(pdf_path))
+            doc.close()
+
+            widows = ar.detect_pdf_widow_lines(pdf_path, min_tail_chars=4)
+            self.assertEqual(len(widows), 1)
+            self.assertEqual(widows[0]["tail_chars"], 3)
+            self.assertEqual(widows[0]["last_line"], "40%.")
+
+    def test_format_header_tagline_breaks_at_punctuation_without_splitting_words(self):
+        t = "9年AI与互联网产品经验，专注多模态AIGC与Agent交互、用户增长与AI Coding全栈0-1"
+        formatted = ar._format_header_tagline_lines(t)
+        self.assertIn("\n", formatted)
+        line1, line2 = formatted.split("\n", 1)
+        self.assertTrue(line1.endswith(("，", "、")))
+        self.assertNotIn("交\n互", formatted)
+        # Short tagline stays on one line
+        short_t = "9年AI产品经验，专注Agent落地"
+        self.assertEqual(ar._format_header_tagline_lines(short_t), short_t)
+
+    def test_export_pdf_to_single_image_stitches_seamlessly(self):
+        import pymupdf
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = pathlib.Path(tmp) / "two_page.pdf"
+            img_path = pathlib.Path(tmp) / "two_page.png"
+            doc = pymupdf.open()
+            p1 = doc.new_page(width=595, height=842)
+            p1.insert_text((50, 80), "Page 1 Header", fontsize=14)
+            p1.insert_text((50, 400), "Page 1 Bottom Content", fontsize=12)
+            p2 = doc.new_page(width=595, height=842)
+            p2.insert_text((50, 90), "Page 2 Top Content", fontsize=12)
+            p2.insert_text((50, 260), "Page 2 End", fontsize=12)
+            doc.save(str(pdf_path))
+            doc.close()
+
+            out = ar.export_pdf_to_single_image(pdf_path, img_path, dpi=150)
+            self.assertTrue(out.is_file())
+            with Image.open(out) as stitched:
+                w, h = stitched.size
+                # Default mode preserves full 2 pages at 150 DPI (~3508px) + 2px subtle divider
+                self.assertGreater(w, 1000)
+                self.assertGreater(h, 3400)
 
     def test_verify_pdf_ats_text_passes_on_clean_pdf(self):
         import pymupdf
@@ -461,7 +519,7 @@ class AssembleResumeTests(unittest.TestCase):
             res_doc = Document(str(out_path))
             full_header = "\n".join(p.text for p in res_doc.paragraphs[:3])
             self.assertIn("测试候选人", full_header)
-            self.assertIn(f"本科  |  {new_tagline}", full_header)
+            self.assertIn(f"本科  |  {ar._format_header_tagline_lines(new_tagline)}", full_header)
             self.assertNotIn("与旧标签经验", full_header)
             self.assertIn("138-0000-0000  |  demo_user@example.com", full_header)
 

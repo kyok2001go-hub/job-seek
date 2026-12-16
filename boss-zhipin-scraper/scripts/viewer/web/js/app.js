@@ -41,16 +41,20 @@ import {
 } from "./modal-detail.js";
 import {
   cancelCustomGreetingEdit,
+  cancelCustomIntroEdit,
   clearAdhocScoreForm,
   closeAdhocScoreModal,
   closeBatchPriorityModal,
   closeBatchStatusModal,
+  closeInterviewIntroModal,
   closeMasterGreetingModal,
   closeNoteModal,
+  copyActiveInterviewScript,
   copyActiveMasterGreetingAll,
   openAdhocScoreModal,
   openBatchPriorityModal,
   openBatchStatusModal,
+  openInterviewIntroModal,
   openMasterGreetingModal,
   openNoteModal,
   refreshAdhocMatchCard,
@@ -451,6 +455,12 @@ el.modalTabAnalysis.addEventListener("click", () => {
   state.activeModalTab = "analysis";
   renderActiveModalTab();
 });
+if (el.modalTabInterview) {
+  el.modalTabInterview.addEventListener("click", () => {
+    state.activeModalTab = "interview";
+    renderActiveModalTab();
+  });
+}
 
 el.modalStarBtn.addEventListener("click", () => {
   const row = state.filteredRows[state.activeModalIndex];
@@ -507,6 +517,24 @@ el.adhocJdTextarea.addEventListener("input", () => {
   el.adhocJdCharCount.textContent = `${el.adhocJdTextarea.value.length} 字`;
 });
 
+if (el.interviewIntroBtn) {
+  el.interviewIntroBtn.addEventListener("click", () => openInterviewIntroModal());
+}
+if (el.interviewIntroCloseBtn) {
+  el.interviewIntroCloseBtn.addEventListener("click", closeInterviewIntroModal);
+}
+if (el.interviewIntroCancelBtn) {
+  el.interviewIntroCancelBtn.addEventListener("click", closeInterviewIntroModal);
+}
+if (el.interviewIntroModal) {
+  el.interviewIntroModal.addEventListener("click", (e) => {
+    if (e.target === el.interviewIntroModal) closeInterviewIntroModal();
+  });
+}
+if (el.interviewIntroCopyBtn) {
+  el.interviewIntroCopyBtn.addEventListener("click", copyActiveInterviewScript);
+}
+
 el.copyJobIdBtn.addEventListener("click", async () => {
   const row = state.filteredRows[state.activeModalIndex];
   if (!row) return;
@@ -522,6 +550,14 @@ el.copyJdBtn.addEventListener("click", async () => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (el.interviewIntroModal && el.interviewIntroModal.classList.contains("open")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (state.editingCustomIntroKey) cancelCustomIntroEdit();
+      else closeInterviewIntroModal();
+    }
+    return;
+  }
   if (el.masterGreetingModal.classList.contains("open")) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -566,7 +602,8 @@ document.addEventListener("keydown", (e) => {
   }
   if (el.detailModal.classList.contains("open")) {
     if (e.key === "Escape") {
-      closeModal();
+      if (state.editingCustomIntroKey) cancelCustomIntroEdit();
+      else closeModal();
       return;
     }
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";

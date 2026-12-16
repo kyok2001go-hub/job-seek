@@ -1,4 +1,4 @@
-import { openMasterFolder, preloadMasterGreetings, saveAnnotationPatch } from "./api.js";
+import { fetchInterviewMasters, fetchJobArtifacts, openMasterFolder, preloadMasterGreetings, saveAnnotationPatch } from "./api.js";
 import {
   MATCH_TEMPLATE_LABELS,
   MATCH_TIER_LABELS,
@@ -9,8 +9,8 @@ import {
   splitTags,
   statusClassName,
 } from "./constants.js";
-import { renderModalOutputTab } from "./modal-artifacts.js";
-import { openMasterGreetingModal, openNoteModal } from "./modals-action.js";
+import { renderModalOutputTab, renderSafeMarkdown } from "./modal-artifacts.js";
+import { openMasterGreetingModal, openNoteModal, renderInterviewLibraryContent } from "./modals-action.js";
 import {
   copyTextWithFallback,
   createDomainTagElement,
@@ -95,18 +95,35 @@ export function buildRawKeyValueTable(obj) {
 
 export function syncModalTabsUI(row) {
   const outInfo = getOutputInfo(rowJobId(row));
-  const hasOutput = Boolean(outInfo);
-  el.modalTabGreeting.disabled = !hasOutput;
-  el.modalTabAnalysis.disabled = !hasOutput;
-  el.modalTabGreeting.title = hasOutput
-    ? `查看最新打招呼话术（${outInfo.latest_dir_name}）`
-    : "暂无已生成的简历产物";
-  el.modalTabAnalysis.title = hasOutput
-    ? `查看最新匹配分析与面试稿（${outInfo.latest_dir_name}）`
-    : "暂无已生成的简历产物";
+  const hasGreeting = Boolean(outInfo && outInfo.has_greeting);
+  const hasAnalysis = Boolean(outInfo && (outInfo.has_match_analysis || outInfo.has_patch_note));
+  if (el.modalTabGreeting) {
+    el.modalTabGreeting.hidden = !hasGreeting;
+    el.modalTabGreeting.disabled = !hasGreeting;
+    el.modalTabGreeting.title = hasGreeting
+      ? `查看最新打招呼话术（${outInfo.latest_dir_name}）`
+      : "暂无已生成的打招呼话术";
+  }
+  if (el.modalTabAnalysis) {
+    el.modalTabAnalysis.hidden = !hasAnalysis;
+    el.modalTabAnalysis.disabled = !hasAnalysis;
+    el.modalTabAnalysis.title = hasAnalysis
+      ? `查看最新匹配分析与面试稿（${outInfo.latest_dir_name}）`
+      : "暂无已生成的匹配分析与面试稿";
+  }
 
-  if (!hasOutput && state.activeModalTab !== "jd" && state.activeModalTab !== "company") {
+  if (
+    (state.activeModalTab === "greeting" && !hasGreeting)
+    || (state.activeModalTab === "analysis" && !hasAnalysis)
+  ) {
     state.activeModalTab = "jd";
+  }
+  const hasInterviewPrep = Boolean(outInfo && outInfo.has_interview_prep);
+  if (el.modalTabInterview) {
+    el.modalTabInterview.textContent = hasInterviewPrep ? "面试准备 · 有" : "面试准备";
+    el.modalTabInterview.title = hasInterviewPrep
+      ? `查看本岗考前定制面试准备稿（${outInfo.latest_dir_name}）`
+      : "查看对应画像通用自我介绍母版，或复制考前微调指令";
   }
   const d = (row && row.detail) || {};
   const hasCompanyIntro = Boolean(String(d.company_intro || "").trim());
@@ -121,6 +138,7 @@ export function syncModalTabsUI(row) {
     ["company", el.modalTabCompany],
     ["greeting", el.modalTabGreeting],
     ["analysis", el.modalTabAnalysis],
+    ["interview", el.modalTabInterview],
   ];
   for (const [key, btn] of pairs) {
     if (!btn) continue;
@@ -175,9 +193,61 @@ export function renderActiveModalTab(options = {}) {
     renderModalOutputTab("greeting", row);
   } else if (state.activeModalTab === "analysis") {
     renderModalOutputTab("analysis", row);
+  } else if (state.activeModalTab === "interview") {
+    renderModalInterviewBody(row);
   }
   if (!options.skipScrollReset) {
     el.modalBody.scrollTop = 0;
+  }
+}
+
+export async function renderModalInterviewBody(row) {
+  el.modalBody.textContent = "";
+  const jid = rowJobId(row);
+  const outInfo = getOutputInfo(jid);
+  const m = (row && row.match) || {};
+  const personaCode = String((m.persona && m.persona.primary) || "A").toUpperCase();
+  const validPersona = ["A", "B", "C"].includes(personaCode) ? personaCode : "A";
+
+  if (outInfo && outInfo.has_interview_prep) {
+    const mdMount = document.createElement("div");
+    mdMount.className = "interview-prep-mount interview-card";
+    mdMount.textContent = "正在读取 interview_prep.md...";
+    el.modalBody.appendChild(mdMount);
+    try {
+      const data = await fetchJobArtifacts(jid, outInfo.latest_dir_name);
+      const prepMd = String((data && data.interview_prep) || "").trim();
+      if (prepMd) {
+        renderSafeMarkdown(mdMount, prepMd);
+      } else {
+        mdMount.remove();
+      }
+    } catch (err) {
+      mdMount.textContent = err.message || "读取 interview_prep.md 失败";
+    }
+  }
+
+  // 直接置顶内嵌【A / B / C / 防御卡】次级 Tab 与平铺内容，默认高亮选中最匹配画像
+  const libWrap = document.createElement("div");
+  libWrap.id = "modalInterviewEmbeddedLib";
+  libWrap.className = "interview-embedded-lib interview-intro-body";
+  libWrap.dataset.recommendedPersona = validPersona;
+  libWrap.dataset.jobId = jid || "";
+  libWrap.textContent = "正在加载面试自我介绍与追问弹药库...";
+  el.modalBody.appendChild(libWrap);
+
+  state.activeInterviewPersona = validPersona;
+  state.editingCustomIntroKey = "";
+
+  try {
+    await fetchInterviewMasters();
+    renderInterviewLibraryContent(libWrap, {
+      recommendedPersona: validPersona,
+      includeTabs: true,
+      jobId: jid,
+    });
+  } catch (err) {
+    libWrap.textContent = err.message || "加载面试自我介绍母版失败";
   }
 }
 
@@ -887,7 +957,7 @@ export function renderModalJdBody(row) {
 
     const pill = document.createElement("span");
     pill.className = `tier-pill tier-${sig.tier}`;
-    pill.textContent = `${sig.tier} 级 · ${sig.score} 分`;
+    pill.textContent = `${sig.tier} · ${sig.score} 分`;
     titleWrap.appendChild(pill);
 
     const labelSpan = document.createElement("span");

@@ -1,4 +1,11 @@
-import { fetchMasterGreetings, saveAnnotationPatch, saveMasterCustomGreeting, scoreAdhocJd } from "./api.js";
+import {
+  fetchInterviewMasters,
+  fetchMasterGreetings,
+  saveAnnotationPatch,
+  saveCustomIntro,
+  saveMasterCustomGreeting,
+  scoreAdhocJd,
+} from "./api.js";
 import { MATCH_TEMPLATE_LABELS } from "./constants.js";
 import { parseGreetingSections } from "./modal-artifacts.js";
 import { copyTextWithFallback, createDomainTagElement, el, getAnnotation, hooks, showToast, state } from "./state.js";
@@ -11,6 +18,7 @@ function syncBodyModalOpenState() {
     && !el.batchPriorityModal.classList.contains("open")
     && !el.masterGreetingModal.classList.contains("open")
     && !el.adhocScoreModal.classList.contains("open")
+    && !(el.interviewIntroModal && el.interviewIntroModal.classList.contains("open"))
   ) {
     document.body.classList.remove("modal-open");
   }
@@ -687,4 +695,643 @@ export async function submitAdhocScore() {
     el.adhocSubmitBtn.disabled = false;
     el.adhocSubmitBtn.textContent = "立即评分 (Ctrl+Enter)";
   }
+}
+
+// ---------------------------------------------------------------------------
+// V3.3 面试自我介绍、钩子追问树与倒计时演练弹窗
+// ---------------------------------------------------------------------------
+const INTERVIEW_DURATION_META = [
+  { key: "1min", label: "1 分钟极速版", seconds: 90 },
+  { key: "2min", label: "2 分钟标准版", seconds: 120 },
+  { key: "3min", label: "3 分钟深度版", seconds: 180 },
+];
+const INTERVIEW_PERSONA_TABS = [
+  { key: "A", label: "A · 企业AI平台(M1)" },
+  { key: "B", label: "B · 行业垂直AI(M2)" },
+  { key: "C", label: "C · C端AI增长(M3)" },
+];
+
+let interviewTimerHandle = null;
+let interviewTimerRemain = 120;
+let interviewTimerRunning = false;
+
+function stopInterviewTimer() {
+  if (interviewTimerHandle) {
+    clearInterval(interviewTimerHandle);
+    interviewTimerHandle = null;
+  }
+  interviewTimerRunning = false;
+}
+
+function resetInterviewTimerForDuration(durKey) {
+  stopInterviewTimer();
+  const meta = INTERVIEW_DURATION_META.find(d => d.key === durKey) || INTERVIEW_DURATION_META[1];
+  interviewTimerRemain = meta.seconds;
+}
+
+function formatTimerClock(sec) {
+  const neg = sec < 0;
+  const abs = Math.abs(sec);
+  const mm = String(Math.floor(abs / 60)).padStart(2, "0");
+  const ss = String(abs % 60).padStart(2, "0");
+  return `${neg ? "-" : ""}${mm}:${ss}`;
+}
+
+function getActiveInterviewScriptText() {
+  const data = state.interviewMasters;
+  const pid = state.activeInterviewPersona || "A";
+  const dkey = state.activeInterviewDuration || "2min";
+  if (!data) return "";
+  const rec = data.by_persona && data.by_persona[pid];
+  if (!rec) return "";
+  const customEntry = rec.custom && rec.custom[dkey];
+  if (customEntry && customEntry.text) return customEntry.text;
+  const ver = rec.versions && rec.versions[dkey];
+  return (ver && ver.script) || "";
+}
+
+export function cancelCustomIntroEdit() {
+  if (!state.editingCustomIntroKey) return;
+  state.editingCustomIntroKey = "";
+  if (el.interviewIntroModal && el.interviewIntroModal.classList.contains("open")) {
+    renderInterviewIntroModal();
+  }
+  const embeddedMount = document.getElementById("modalInterviewEmbeddedLib");
+  if (embeddedMount && state.activeModalTab === "interview") {
+    const recP = embeddedMount.dataset.recommendedPersona || "";
+    const jid = embeddedMount.dataset.jobId || "";
+    renderInterviewLibraryContent(embeddedMount, { recommendedPersona: recP, includeTabs: true, jobId: jid });
+  }
+}
+
+export function closeInterviewIntroModal() {
+  stopInterviewTimer();
+  state.editingCustomIntroKey = "";
+  if (el.interviewIntroModal) {
+    el.interviewIntroModal.classList.remove("open");
+  }
+  syncBodyModalOpenState();
+}
+
+export async function copyActiveInterviewScript() {
+  const text = getActiveInterviewScriptText();
+  if (!text) {
+    showToast("当前视图暂无可复制口语稿");
+    return;
+  }
+  await copyTextWithFallback(text, `已复制画像 ${state.activeInterviewPersona}（${state.activeInterviewDuration}）口语稿`);
+}
+
+export function renderInterviewLibraryContent(
+  container,
+  {
+    recommendedPersona = "",
+    includeTabs = false,
+    jobId = "",
+    onStateChange = null,
+    staleBannerEl = null,
+    metaEl = null,
+    copyFooterBtn = null,
+  } = {},
+) {
+  if (!container) return;
+  const data = state.interviewMasters;
+  const activeTab = state.activeInterviewPersona || "A";
+  const activeDur = state.activeInterviewDuration || "2min";
+
+  const triggerRerender = () => {
+    if (typeof onStateChange === "function") {
+      onStateChange();
+    } else {
+      renderInterviewLibraryContent(container, {
+        recommendedPersona,
+        includeTabs,
+        jobId,
+        onStateChange,
+        staleBannerEl,
+        metaEl,
+        copyFooterBtn,
+      });
+    }
+  };
+
+  container.textContent = "";
+  if (staleBannerEl) staleBannerEl.style.display = "none";
+
+  if (includeTabs) {
+    const tabRow = document.createElement("div");
+    tabRow.className = "interview-sub-tabs-row";
+
+    const subTabs = document.createElement("div");
+    subTabs.className = "master-greeting-tabs interview-sub-tabs";
+    subTabs.setAttribute("role", "tablist");
+    for (const tab of INTERVIEW_PERSONA_TABS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isRec = Boolean(recommendedPersona && recommendedPersona === tab.key);
+      btn.className = `master-greeting-tab${activeTab === tab.key ? " is-active" : ""}`;
+      btn.textContent = isRec ? `${tab.label} ★` : tab.label;
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(activeTab === tab.key));
+      btn.addEventListener("click", () => {
+        state.activeInterviewPersona = tab.key;
+        state.editingCustomIntroKey = "";
+        stopInterviewTimer();
+        triggerRerender();
+      });
+      subTabs.appendChild(btn);
+    }
+    tabRow.appendChild(subTabs);
+
+    if (jobId) {
+      const copyCmdBtn = document.createElement("button");
+      copyCmdBtn.type = "button";
+      copyCmdBtn.className = "btn btn-sm interview-copy-prep-cmd-btn";
+      copyCmdBtn.textContent = "复制「面试准备」指令";
+      copyCmdBtn.title = `复制考前 10 分钟微调指令：面试准备 ${jobId}`;
+      copyCmdBtn.addEventListener("click", () => {
+        copyTextWithFallback(`面试准备 ${jobId}`, `已复制指令：面试准备 ${jobId}`);
+      });
+      tabRow.appendChild(copyCmdBtn);
+    }
+    container.appendChild(tabRow);
+  }
+
+  if (!data || !data.base_dir_exists) {
+    const empty = document.createElement("div");
+    empty.className = "artifact-empty";
+    empty.textContent = "暂未找到本地面试母版目录（resume_studio/02_career_base/interview_base），请在对话中触发「生成面试母版」。";
+    container.appendChild(empty);
+    if (metaEl) metaEl.textContent = "";
+    if (copyFooterBtn) copyFooterBtn.disabled = true;
+    return;
+  }
+
+  const rec = data.by_persona && data.by_persona[activeTab];
+  if (!rec || !rec.exists) {
+    const empty = document.createElement("div");
+    empty.className = "artifact-empty";
+    empty.textContent = `暂未找到画像 ${activeTab} 的面试母版（${activeTab}_intro.json）。`;
+    container.appendChild(empty);
+    if (metaEl) metaEl.textContent = "";
+    if (copyFooterBtn) copyFooterBtn.disabled = true;
+    return;
+  }
+
+  if (rec.stale) {
+    const staleMsg = `提示：对应简历母版（${rec.template_id || activeTab}）比面试自我介绍母版更新，建议按需运行「重刷面试母版」保持口径同步。`;
+    if (staleBannerEl) {
+      staleBannerEl.style.display = "block";
+      staleBannerEl.textContent = staleMsg;
+    } else {
+      const banner = document.createElement("div");
+      banner.className = "master-greeting-stale-banner";
+      banner.textContent = staleMsg;
+      container.appendChild(banner);
+    }
+  }
+
+  // Toolbar: duration switcher + countdown drill timer
+  const toolbar = document.createElement("div");
+  toolbar.className = "interview-toolbar";
+
+  const durGroup = document.createElement("div");
+  durGroup.className = "interview-seg-group";
+  for (const d of INTERVIEW_DURATION_META) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `interview-seg-btn${activeDur === d.key ? " active" : ""}`;
+    btn.textContent = d.label;
+    btn.addEventListener("click", () => {
+      state.activeInterviewDuration = d.key;
+      state.editingCustomIntroKey = "";
+      resetInterviewTimerForDuration(d.key);
+      triggerRerender();
+    });
+    durGroup.appendChild(btn);
+  }
+
+  const timerWrap = document.createElement("div");
+  timerWrap.className = "interview-timer-wrap";
+  const clockSpan = document.createElement("span");
+  clockSpan.className = `interview-timer-clock${interviewTimerRemain <= 0 ? " is-over" : ""}`;
+  clockSpan.textContent = formatTimerClock(interviewTimerRemain);
+
+  const toggleTimerBtn = document.createElement("button");
+  toggleTimerBtn.type = "button";
+  toggleTimerBtn.className = "btn btn-sm";
+  toggleTimerBtn.textContent = interviewTimerRunning ? "暂停" : "计时演练";
+  toggleTimerBtn.addEventListener("click", () => {
+    if (interviewTimerRunning) {
+      stopInterviewTimer();
+      toggleTimerBtn.textContent = "继续计时";
+    } else {
+      interviewTimerRunning = true;
+      toggleTimerBtn.textContent = "暂停";
+      interviewTimerHandle = setInterval(() => {
+        interviewTimerRemain -= 1;
+        clockSpan.textContent = formatTimerClock(interviewTimerRemain);
+        clockSpan.classList.toggle("is-over", interviewTimerRemain <= 0);
+      }, 1000);
+    }
+  });
+
+  const resetTimerBtn = document.createElement("button");
+  resetTimerBtn.type = "button";
+  resetTimerBtn.className = "btn btn-sm";
+  resetTimerBtn.textContent = "重置";
+  resetTimerBtn.addEventListener("click", () => {
+    resetInterviewTimerForDuration(activeDur);
+    clockSpan.textContent = formatTimerClock(interviewTimerRemain);
+    clockSpan.classList.remove("is-over");
+    toggleTimerBtn.textContent = "计时演练";
+  });
+
+  timerWrap.append(clockSpan, toggleTimerBtn, resetTimerBtn);
+  toolbar.append(durGroup, timerWrap);
+  container.appendChild(toolbar);
+
+  const ver = (rec.versions && rec.versions[activeDur]) || {};
+  const customEntry = (rec.custom && rec.custom[activeDur]) || {};
+  const customText = String(customEntry.text || "").trim();
+  const baseScript = String(ver.script || "").trim();
+  const displayScript = customText || baseScript;
+  const compactChars = displayScript.replace(/\s+/g, "").length;
+  const cpm = Number(data.speech_chars_per_min) || 230;
+  const estSec = compactChars ? Math.max(1, Math.round((compactChars / cpm) * 60)) : 0;
+  const estMinStr = `${Math.floor(estSec / 60)}分${String(estSec % 60).padStart(2, "0")}秒`;
+
+  if (copyFooterBtn) copyFooterBtn.disabled = !displayScript;
+  if (metaEl) {
+    metaEl.textContent = `${rec.label} · ${compactChars} 字 · 预计口述 ${estMinStr}${customText ? "（已启用自定义口语稿）" : "（标准母版）"}`;
+  }
+
+  // 1. 脱稿提纲（平铺首位，支持与口语稿一致的在线微调/保存/恢复母版）
+  const baseOutline = Array.isArray(ver.outline_4) ? ver.outline_4 : [];
+  const customOutline = Array.isArray(customEntry.outline) && customEntry.outline.length ? customEntry.outline : [];
+  const hasCustomOutline = customOutline.length > 0;
+  const outlineItems = hasCustomOutline ? customOutline : baseOutline;
+  const outlineEditKey = `outline_${activeTab}_${activeDur}`;
+  const isEditingOutline = state.editingCustomIntroKey === outlineEditKey;
+
+  if (outlineItems.length || isEditingOutline) {
+    const outlineCard = document.createElement("div");
+    outlineCard.className = `interview-card interview-outline-card${hasCustomOutline ? " is-custom" : ""}`;
+    const oHead = document.createElement("div");
+    oHead.className = "interview-card-head";
+    const oTitle = document.createElement("div");
+    oTitle.className = "interview-card-title";
+    oTitle.textContent = `1. 脱稿提纲（${ver.label || activeDur} · ${outlineItems.length} 组关键词）${hasCustomOutline ? " · 自定义版" : ""}`;
+
+    const oRight = document.createElement("div");
+    oRight.className = "modal-toolbar-group";
+    if (!isEditingOutline) {
+      const oCopyBtn = document.createElement("button");
+      oCopyBtn.type = "button";
+      oCopyBtn.className = "btn btn-sm";
+      oCopyBtn.textContent = "复制提纲";
+      oCopyBtn.disabled = outlineItems.length === 0;
+      oCopyBtn.addEventListener("click", () => {
+        copyTextWithFallback(outlineItems.map((x, idx) => `${idx + 1}. ${x}`).join("\n"), "已复制脱稿提纲");
+      });
+      oRight.appendChild(oCopyBtn);
+
+      const oEditBtn = document.createElement("button");
+      oEditBtn.type = "button";
+      oEditBtn.className = "btn btn-sm";
+      oEditBtn.textContent = hasCustomOutline ? "编辑自定义版" : "在线微调";
+      oEditBtn.addEventListener("click", () => {
+        state.editingCustomIntroKey = outlineEditKey;
+        triggerRerender();
+      });
+      oRight.appendChild(oEditBtn);
+
+      if (hasCustomOutline) {
+        const oRevertBtn = document.createElement("button");
+        oRevertBtn.type = "button";
+        oRevertBtn.className = "btn btn-sm";
+        oRevertBtn.textContent = "恢复母版";
+        oRevertBtn.addEventListener("click", async () => {
+          try {
+            await saveCustomIntro(activeTab, activeDur, "", "outline");
+            triggerRerender();
+            showToast("已恢复标准母版脱稿提纲");
+          } catch (err) {
+            showToast(err.message || "恢复失败");
+          }
+        });
+        oRight.appendChild(oRevertBtn);
+      }
+    }
+    oHead.append(oTitle, oRight);
+    outlineCard.appendChild(oHead);
+
+    if (isEditingOutline) {
+      const oTa = document.createElement("textarea");
+      oTa.className = "note-textarea interview-outline-textarea";
+      oTa.maxLength = 2000;
+      oTa.placeholder = "每行输入 1 条脱稿关键词提纲（建议 4 条）...";
+      oTa.value = outlineItems.join("\n");
+
+      const oBar = document.createElement("div");
+      oBar.className = "note-modal-footer";
+      const oCnt = document.createElement("span");
+      oCnt.className = "note-char-count";
+      const updateOutlineCnt = () => {
+        const lines = oTa.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        oCnt.textContent = `${lines.length} 条提纲 · ${oTa.value.replace(/\s+/g, "").length} 字（每行一条）`;
+      };
+      updateOutlineCnt();
+      oTa.addEventListener("input", updateOutlineCnt);
+
+      const oBtns = document.createElement("div");
+      oBtns.className = "modal-toolbar-group";
+      const oCancelBtn = document.createElement("button");
+      oCancelBtn.type = "button";
+      oCancelBtn.className = "btn btn-sm";
+      oCancelBtn.textContent = "取消";
+      oCancelBtn.addEventListener("click", () => {
+        state.editingCustomIntroKey = "";
+        triggerRerender();
+      });
+
+      const oSaveBtn = document.createElement("button");
+      oSaveBtn.type = "button";
+      oSaveBtn.className = "btn btn-sm btn-primary";
+      oSaveBtn.textContent = "保存自定义版";
+      oSaveBtn.addEventListener("click", async () => {
+        oSaveBtn.disabled = true;
+        try {
+          await saveCustomIntro(activeTab, activeDur, oTa.value, "outline");
+          state.editingCustomIntroKey = "";
+          triggerRerender();
+          showToast(`已保存画像 ${activeTab}（${activeDur}）自定义脱稿提纲`);
+        } catch (err) {
+          oSaveBtn.disabled = false;
+          showToast(err.message || "保存失败");
+        }
+      });
+      oBtns.append(oCancelBtn, oSaveBtn);
+      oBar.append(oCnt, oBtns);
+      outlineCard.append(oTa, oBar);
+    } else {
+      const ol = document.createElement("ol");
+      ol.className = "interview-outline-list";
+      for (const line of outlineItems) {
+        const li = document.createElement("li");
+        li.textContent = String(line || "");
+        ol.appendChild(li);
+      }
+      outlineCard.appendChild(ol);
+    }
+    container.appendChild(outlineCard);
+  }
+
+  // 2. 口语稿（平铺第二位，含在线微调与三轮次视角）
+  const scriptCard = document.createElement("div");
+  scriptCard.className = `interview-card${customText ? " is-custom" : ""}`;
+  const mainHead = document.createElement("div");
+  mainHead.className = "interview-card-head";
+
+  const headLeft = document.createElement("div");
+  headLeft.className = "interview-card-title";
+  headLeft.textContent = `2. 口语稿 · ${ver.label || activeDur}（${compactChars} 字 · 约 ${estMinStr}）${customText ? " · 自定义版" : ""}`;
+
+  const headRight = document.createElement("div");
+  headRight.className = "modal-toolbar-group";
+  const editKey = `script_${activeTab}_${activeDur}`;
+  const isEditing = state.editingCustomIntroKey === editKey;
+  if (!isEditing) {
+    const copyScriptBtn = document.createElement("button");
+    copyScriptBtn.type = "button";
+    copyScriptBtn.className = "btn btn-sm btn-primary";
+    copyScriptBtn.textContent = "复制口语稿";
+    copyScriptBtn.disabled = !displayScript;
+    copyScriptBtn.addEventListener("click", () => {
+      copyTextWithFallback(displayScript, `已复制画像 ${activeTab}（${activeDur}）口语稿`);
+    });
+    headRight.appendChild(copyScriptBtn);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-sm";
+    editBtn.textContent = customText ? "编辑自定义版" : "在线微调";
+    editBtn.addEventListener("click", () => {
+      state.editingCustomIntroKey = editKey;
+      triggerRerender();
+    });
+    headRight.appendChild(editBtn);
+
+    if (customText) {
+      const revertBtn = document.createElement("button");
+      revertBtn.type = "button";
+      revertBtn.className = "btn btn-sm";
+      revertBtn.textContent = "恢复母版";
+      revertBtn.addEventListener("click", async () => {
+        try {
+          await saveCustomIntro(activeTab, activeDur, "");
+          triggerRerender();
+          showToast("已恢复标准母版口语稿");
+        } catch (err) {
+          showToast(err.message || "恢复失败");
+        }
+      });
+      headRight.appendChild(revertBtn);
+    }
+  }
+  mainHead.append(headLeft, headRight);
+  scriptCard.appendChild(mainHead);
+
+  if (isEditing) {
+    const ta = document.createElement("textarea");
+    ta.className = "note-textarea interview-edit-textarea";
+    ta.maxLength = 2000;
+    ta.value = displayScript;
+    const bar = document.createElement("div");
+    bar.className = "note-modal-footer";
+    const cnt = document.createElement("span");
+    cnt.className = "note-char-count";
+    const updateCnt = () => {
+      const len = ta.value.replace(/\s+/g, "").length;
+      const s = len ? Math.max(1, Math.round((len / cpm) * 60)) : 0;
+      cnt.textContent = `${len} 字 · 约 ${Math.floor(s / 60)}分${String(s % 60).padStart(2, "0")}秒`;
+    };
+    updateCnt();
+    ta.addEventListener("input", updateCnt);
+
+    const btns = document.createElement("div");
+    btns.className = "modal-toolbar-group";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-sm";
+    cancelBtn.textContent = "取消";
+    cancelBtn.addEventListener("click", () => {
+      state.editingCustomIntroKey = "";
+      triggerRerender();
+    });
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn btn-sm btn-primary";
+    saveBtn.textContent = "保存自定义版";
+    saveBtn.addEventListener("click", async () => {
+      saveBtn.disabled = true;
+      try {
+        await saveCustomIntro(activeTab, activeDur, ta.value);
+        state.editingCustomIntroKey = "";
+        triggerRerender();
+        showToast(`已保存画像 ${activeTab}（${activeDur}）自定义口语稿`);
+      } catch (err) {
+        saveBtn.disabled = false;
+        showToast(err.message || "保存失败");
+      }
+    });
+    btns.append(cancelBtn, saveBtn);
+    bar.append(cnt, btns);
+    scriptCard.append(ta, bar);
+  } else {
+    const p = document.createElement("div");
+    p.className = "interview-script-text";
+    p.textContent = displayScript;
+    scriptCard.appendChild(p);
+  }
+
+  // Round tips strip
+  const roundTips = rec.round_tips || {};
+  const roundEntries = [
+    ["一面执行", roundTips.round_1],
+    ["二面总监", roundTips.round_2],
+    ["三面HR", roundTips.round_3],
+  ].filter(([, v]) => Boolean(v));
+  if (roundEntries.length) {
+    const det = document.createElement("details");
+    det.className = "interview-details-box";
+    const sum = document.createElement("summary");
+    sum.textContent = "三轮次视角切换提示（一面执行 / 二面总监 / 三面 HR）";
+    det.appendChild(sum);
+    for (const [rLbl, rTxt] of roundEntries) {
+      const row = document.createElement("div");
+      row.className = "interview-round-row";
+      const b = document.createElement("strong");
+      b.textContent = `${rLbl}：`;
+      row.append(b, document.createTextNode(String(rTxt)));
+      det.appendChild(row);
+    }
+    scriptCard.appendChild(det);
+  }
+  container.appendChild(scriptCard);
+
+  // 3. 关联核心钩子与三层追问树（平铺第三位）
+  const allHooks = Array.isArray(data.hooks) ? data.hooks : [];
+  const hookMap = new Map(allHooks.map(h => [h.id, h]));
+  const orderedHooks = (rec.hook_ids || []).map(id => hookMap.get(id)).filter(Boolean);
+  if (orderedHooks.length) {
+    const hTitle = document.createElement("div");
+    hTitle.className = "interview-section-heading";
+    hTitle.textContent = `3. 关联核心钩子与三层追问树（${orderedHooks.length} 个，点击展开 STARI 与口径）`;
+    container.appendChild(hTitle);
+
+    for (const hk of orderedHooks) {
+      const det = document.createElement("details");
+      det.className = "interview-hook-details";
+      const sum = document.createElement("summary");
+      sum.textContent = `${hk.title} —— ${hk.one_liner || ""}`;
+      det.appendChild(sum);
+
+      const inner = document.createElement("div");
+      inner.className = "interview-hook-body";
+
+      const stari = hk.stari || {};
+      if (stari.insight) {
+        const ins = document.createElement("div");
+        ins.className = "interview-insight-box";
+        const b = document.createElement("strong");
+        b.textContent = "核心 Insight：";
+        ins.append(b, document.createTextNode(stari.insight));
+        inner.appendChild(ins);
+      }
+
+      const calibers = Array.isArray(hk.metric_caliber) ? hk.metric_caliber : [];
+      if (calibers.length) {
+        const calBox = document.createElement("div");
+        calBox.className = "interview-caliber-box";
+        for (const c of calibers) {
+          const line = document.createElement("div");
+          const b = document.createElement("strong");
+          b.textContent = `口径【${c.metric}】：`;
+          line.append(b, document.createTextNode(`${c.baseline} → ${c.outcome}`));
+          calBox.appendChild(line);
+        }
+        inner.appendChild(calBox);
+      }
+
+      const fups = hk.followups || {};
+      for (const [layerKey, layerLbl] of [["L1_why", "L1 为什么做"], ["L2_how", "L2 怎么做的"], ["L3_reflect", "L3 结果与复盘"]]) {
+        const qaList = Array.isArray(fups[layerKey]) ? fups[layerKey] : [];
+        for (const qa of qaList) {
+          const qaBox = document.createElement("div");
+          qaBox.className = "interview-qa-item";
+          const qLine = document.createElement("div");
+          qLine.className = "interview-qa-q";
+          qLine.textContent = `[${layerLbl}] ${qa.q || ""}`;
+          const aLine = document.createElement("div");
+          aLine.className = "interview-qa-a";
+          aLine.textContent = qa.a || "";
+          qaBox.append(qLine, aLine);
+          inner.appendChild(qaBox);
+        }
+      }
+
+      det.appendChild(inner);
+      container.appendChild(det);
+    }
+  }
+}
+
+export function renderInterviewIntroModal() {
+  if (!el.interviewIntroModal || !el.interviewIntroTabs || !el.interviewIntroBody) return;
+  const activeTab = state.activeInterviewPersona || "A";
+
+  el.interviewIntroTabs.textContent = "";
+  for (const tab of INTERVIEW_PERSONA_TABS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `master-greeting-tab${activeTab === tab.key ? " is-active" : ""}`;
+    btn.textContent = tab.label;
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", String(activeTab === tab.key));
+    btn.addEventListener("click", () => {
+      state.activeInterviewPersona = tab.key;
+      state.editingCustomIntroKey = "";
+      stopInterviewTimer();
+      renderInterviewIntroModal();
+    });
+    el.interviewIntroTabs.appendChild(btn);
+  }
+
+  renderInterviewLibraryContent(el.interviewIntroBody, {
+    includeTabs: false,
+    onStateChange: renderInterviewIntroModal,
+    staleBannerEl: el.interviewIntroStaleBanner,
+    metaEl: el.interviewIntroMeta,
+    copyFooterBtn: el.interviewIntroCopyBtn,
+  });
+}
+
+export async function openInterviewIntroModal(personaHint = "") {
+  if (!el.interviewIntroModal) return;
+  const cleanP = String(personaHint || "").trim().toUpperCase();
+  if (cleanP === "A" || cleanP === "B" || cleanP === "C") {
+    state.activeInterviewPersona = cleanP;
+  }
+  state.editingCustomIntroKey = "";
+  resetInterviewTimerForDuration(state.activeInterviewDuration || "2min");
+  el.interviewIntroModal.classList.add("open");
+  document.body.classList.add("modal-open");
+  try {
+    await fetchInterviewMasters();
+  } catch (err) {
+    showToast(err.message || "读取面试母版失败");
+  }
+  renderInterviewIntroModal();
 }

@@ -238,7 +238,7 @@ class AuditResumeTests(unittest.TestCase):
                         "company": "早期公司",
                         "role": "PM",
                         "period": "2018 - 2020",
-                        "summary": "写了不该写的summary",
+                        "summary": "这是一段故意写得超过七十五个字的早期工作经历概述用于测试单段一句话概述超长告警门禁是否准确触发并且覆盖全部工作经历条目不会漏判任何一段经历内容确保门禁有效生效。",
                         "bullets": ["**条1**：做了100门课程支持。", "**条2**：多余第二条。"],
                     },
                 ],
@@ -254,14 +254,18 @@ class AuditResumeTests(unittest.TestCase):
             warn_codes = {w["code"] for w in rep["warnings"]}
             self.assertIn("CORE_BULLET_COUNT", warn_codes)
             self.assertIn("L1_LENGTH_OUT_OF_WINDOW", warn_codes)
-            self.assertIn("EARLY_SUMMARY_PRESENT", warn_codes)
+            self.assertIn("WORK_SUMMARY_LENGTH", warn_codes)
             self.assertIn("EARLY_BULLET_COUNT", warn_codes)
             self.assertIn("OVER_CHAR_BUDGET", warn_codes)
 
     def test_greeting_first_18_chars_and_anti_patterns_and_avoid_line_exemption(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            res = _make_resume()
+            res = _make_resume(
+                bullets_0=[
+                    "**AI 建课与防幻觉出题工作流**：针对建课耗时痛点，设计参考课件限定范围的大模型生成工作流，服务 32 家租户。"
+                ]
+            )
             bad_greeting = """【风格 A：直招版】
 您好！看到贵司AI平台产品经理岗看重B端AI矩阵，我有9年产品经验，主导100门课程与32家租户落地，期待您的回复。
 【风格 B：破冰版】
@@ -310,7 +314,11 @@ class AuditResumeTests(unittest.TestCase):
     def test_greeting_headhunter_mode_requires_hard_metrics_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            res = _make_resume()
+            res = _make_resume(
+                bullets_0=[
+                    "**AI 建课与防幻觉出题工作流**：针对建课耗时痛点，设计参考课件限定范围的大模型生成工作流，服务 32 家租户。"
+                ]
+            )
             non_hh_greeting = """【风格 A：业务成果直给版】
 9年B端AI产品｜主导12+大模型应用0-1，服务32家租户并统筹7人团队两年40版本零延期，可将经验复用至贵司内部平台推广与标杆建设。
 【风格 B：专业简练破冰版】
@@ -347,7 +355,11 @@ class AuditResumeTests(unittest.TestCase):
     def test_cli_json_result_exit_codes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            res = _make_resume()
+            res = _make_resume(
+                bullets_0=[
+                    "**AI 建课与防幻觉出题工作流**：针对建课耗时痛点，设计参考课件限定范围的大模型生成工作流，服务 32 家租户。"
+                ]
+            )
             inp, facts, guard, _, _ = _write_base_files(root, resume_data=res)
 
             buf = io.StringIO()
@@ -1069,6 +1081,74 @@ class AuditResumeTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(rc_clean, 0)
+
+    def test_greeting_closing_cta_enforcement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res = _make_resume(
+                bullets_0=[
+                    "**AI 建课与防幻觉出题工作流**：针对建课耗时痛点，设计参考课件限定范围的大模型生成工作流，服务 32 家租户。"
+                ]
+            )
+            bad_closing = """【风格 A：业务成果直给版】
+9年B端AI产品｜主导12+大模型应用0-1，服务32家活跃租户并带7人团队两年40版本零延期，可快速复制至贵司平台推进业务落地。
+
+【风格 B：专业简练破冰版】
+9年B端AI产品经理，深耕多场景Agent工作流编排与中台架构解耦，过往落地防幻觉AI工作流与四层中台重构并实现效率提升。
+
+【风格 C：猎头硬指标快筛版】
+硬指标清单：1）9年B端与AI产品经验；2）主导企业级RAG知识库与防幻觉工作流落地；3）统筹7人产研团队实现40版本交付零延期。
+"""
+            inp, facts, guard, _, gp = _write_base_files(root, resume_data=res, greeting=bad_closing)
+
+            rep_warn = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                greeting_path=gp,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_warn["passed"])
+            cta_warns = [w for w in rep_warn["warnings"] if w["code"] == "GREETING_CLOSING_CTA_MISSING"]
+            self.assertEqual({w["location"] for w in cta_warns}, {"style_a", "style_b", "style_c"})
+
+            rep_strict = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                greeting_path=gp,
+                strict_prose=True,
+                strict_drilldown_only=True,
+            )
+            self.assertFalse(rep_strict["passed"])
+            self.assertEqual(rep_strict["exit_code"], 2)
+            cta_fails = [hf for hf in rep_strict["hard_fails"] if hf["code"] == "GREETING_CLOSING_CTA_MISSING"]
+            self.assertEqual({hf["location"] for hf in cta_fails}, {"style_a", "style_b", "style_c"})
+
+            good_closing = """【风格 A：业务成果直给版】
+9年B端AI产品｜主导12+大模型应用0-1，服务32家活跃租户并带7人团队两年40版本零延期，对贵司方向很感兴趣，可以聊聊吗？
+
+【风格 B：专业简练破冰版】
+9年B端AI产品经理，深耕多场景Agent工作流编排与中台架构解耦，过往落地防幻觉AI工作流与四层中台重构，可以沟通一下吗？
+
+【风格 C：猎头硬指标快筛版】
+硬指标清单：1）9年B端与AI产品经验；2）主导企业级RAG知识库与防幻觉工作流落地；3）统筹7人产研交付零延期，方便沟通一下吗？
+"""
+            gp.write_text(good_closing, encoding="utf-8")
+            rep_ok = ar.run_audit(
+                input_path=inp,
+                facts_path=facts,
+                guardrails_path=guard,
+                greeting_path=gp,
+                strict_prose=True,
+                strict_drilldown_only=True,
+            )
+            self.assertTrue(rep_ok["passed"])
+            self.assertEqual(rep_ok["exit_code"], 0)
+            self.assertEqual(
+                [w for w in rep_ok["warnings"] if w["code"] == "GREETING_CLOSING_CTA_MISSING"],
+                [],
+            )
 
 
 if __name__ == "__main__":

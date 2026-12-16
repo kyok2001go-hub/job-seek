@@ -11,12 +11,12 @@ from datetime import datetime
 from .constants import SIDECAR_FILENAMES, _is_safe_json_filename, _parse_snapshot_dt, _read_json_safe
 
 
-SIGNAL_TIER_ORDER = {"A": 4, "B": 3, "C": 2, "D": 1}
+SIGNAL_TIER_ORDER = {"优": 4, "良": 3, "中": 2, "差": 1}
 SIGNAL_TIER_LABELS = {
-    "A": "高价值 · 建议优先",
-    "B": "正常可投 · 信息较完整",
-    "C": "存疑待核 · 谨慎沟通",
-    "D": "高风险 / 低价值 · 慎投",
+    "优": "高价值 · 建议优先",
+    "良": "正常可投 · 信息较完整",
+    "中": "存疑待核 · 谨慎沟通",
+    "差": "高风险 / 低价值 · 慎投",
 }
 SIGNAL_FLAG_LABELS = {
     "JOB_CLOSED": "岗位已关闭/停招",
@@ -793,13 +793,13 @@ def evaluate_dataset_signals(jobs, details=None, history_stats=None):
 
         has_hard_flag = any(f in HARD_CAP_FLAGS for f in flags)
         if final_score >= 78 and not has_hard_flag:
-            tier = "A"
+            tier = "优"
         elif final_score >= 60:
-            tier = "B"
+            tier = "良"
         elif final_score >= 40:
-            tier = "C"
+            tier = "中"
         else:
-            tier = "D"
+            tier = "差"
 
         signals[key] = {
             "job_id": jid,
@@ -1075,13 +1075,13 @@ def evaluate_adhoc_signal(payload, *, result_dir=None, derived_job_id=""):
         # Recompute tier after cap
         has_hard_flag = any(f in HARD_CAP_FLAGS for f in sig["flags"])
         if sig["score"] >= 78 and not has_hard_flag:
-            sig["tier"] = "A"
+            sig["tier"] = "优"
         elif sig["score"] >= 60:
-            sig["tier"] = "B"
+            sig["tier"] = "良"
         elif sig["score"] >= 40:
-            sig["tier"] = "C"
+            sig["tier"] = "中"
         else:
-            sig["tier"] = "D"
+            sig["tier"] = "差"
         sig["tier_label"] = SIGNAL_TIER_LABELS[sig["tier"]]
 
     return sig

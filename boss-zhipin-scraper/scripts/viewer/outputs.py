@@ -14,12 +14,18 @@ from datetime import datetime
 from .constants import (
     ARTIFACT_WHITELIST,
     CUSTOM_GREETINGS_FILENAME,
+    CUSTOM_INTROS_FILENAME,
     DEFAULT_BASE_RESUMES_DIR,
+    DEFAULT_INTERVIEW_BASE_DIR,
     DEFAULT_OUTPUT_DIR,
+    INTERVIEW_DURATION_KEYS,
+    INTERVIEW_PERSONA_IDS,
     MAX_ARTIFACT_FILE_BYTES,
     MAX_CUSTOM_GREETING_LENGTH,
+    MAX_CUSTOM_INTRO_LENGTH,
     OUTPUT_DOC_EXTS,
     _CUSTOM_GREETINGS_LOCK,
+    _CUSTOM_INTROS_LOCK,
     _format_mtime,
     _is_safe_subdir_name,
     _read_json_safe,
@@ -80,8 +86,16 @@ def scan_output_directory(outputs_dir=DEFAULT_OUTPUT_DIR):
                         doc_mtimes.append(os.path.getmtime(child_path))
                     except OSError:
                         pass
+        prep_path = os.path.join(folder_path, "interview_prep.md")
+        has_interview_prep = os.path.isfile(prep_path)
         if not doc_mtimes:
-            continue
+            if has_interview_prep:
+                try:
+                    doc_mtimes.append(os.path.getmtime(prep_path))
+                except OSError:
+                    continue
+            else:
+                continue
 
         latest_mtime = max(doc_mtimes)
         full_job_id = ""
@@ -112,6 +126,7 @@ def scan_output_directory(outputs_dir=DEFAULT_OUTPUT_DIR):
             "has_greeting": os.path.isfile(os.path.join(folder_path, "boss_greeting.txt")),
             "has_match_analysis": os.path.isfile(os.path.join(folder_path, "match_analysis.md")),
             "has_patch_note": os.path.isfile(os.path.join(folder_path, "patch_note.md")),
+            "has_interview_prep": has_interview_prep,
         })
 
     # 将仅有 prefix8 与已有完整 job_id 的同一岗位归并（例如旧目录缺 jd_snapshot.json 时）
@@ -148,6 +163,7 @@ def scan_output_directory(outputs_dir=DEFAULT_OUTPUT_DIR):
             "has_greeting": newest["has_greeting"],
             "has_match_analysis": newest["has_match_analysis"],
             "has_patch_note": newest["has_patch_note"],
+            "has_interview_prep": newest["has_interview_prep"],
             "updated_at": newest["updated_at"],
         }
         if resolved_job_id:
@@ -657,5 +673,246 @@ def read_output_artifacts(outputs_dir, job_id="", dir_name=""):
         "boss_greeting": _read_whitelisted_text(resolved_path, "boss_greeting.txt"),
         "match_analysis": _read_whitelisted_text(resolved_path, "match_analysis.md"),
         "patch_note": _read_whitelisted_text(resolved_path, "patch_note.md"),
+        "interview_prep": _read_whitelisted_text(resolved_path, "interview_prep.md"),
+    }
+
+
+def _load_custom_intros_map(resolved_base):
+    """Read custom_intros.json safely, returning {'A_2min': {'text': ..., 'updated_at': ..., 'outline': [...], 'outline_updated_at': ...}}."""
+    custom_path = _resolve_safe_base_file(resolved_base, CUSTOM_INTROS_FILENAME)
+    if not custom_path or not os.path.isfile(custom_path):
+        return {}
+    try:
+        data = _read_json_safe(custom_path)
+    except (OSError, ValueError):
+        return {}
+    raw_items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(raw_items, dict):
+        return {}
+    store = {}
+    for pid in INTERVIEW_PERSONA_IDS:
+        for dkey in INTERVIEW_DURATION_KEYS:
+            ckey = f"{pid}_{dkey}"
+            entry = raw_items.get(ckey)
+            if isinstance(entry, str):
+                text = entry.strip()
+                if text:
+                    store[ckey] = {"text": text, "updated_at": "", "outline": [], "outline_updated_at": ""}
+            elif isinstance(entry, dict):
+                text = str(entry.get("text") or entry.get("script") or "").strip()
+                updated_at = str(entry.get("updated_at") or "").strip()
+                raw_outline = entry.get("outline")
+                if isinstance(raw_outline, list):
+                    outline = [str(x or "").strip() for x in raw_outline if str(x or "").strip()]
+                elif isinstance(raw_outline, str):
+                    outline = [ln.strip() for ln in raw_outline.splitlines() if ln.strip()]
+                else:
+                    outline = []
+                outline_updated_at = str(entry.get("outline_updated_at") or "").strip()
+                if text or outline:
+                    store[ckey] = {
+                        "text": text,
+                        "updated_at": updated_at,
+                        "outline": outline,
+                        "outline_updated_at": outline_updated_at,
+                    }
+    return store
+
+
+def read_interview_masters(
+    interview_base_dir=DEFAULT_INTERVIEW_BASE_DIR,
+    base_resumes_dir=DEFAULT_BASE_RESUMES_DIR,
+):
+    """Read live V3.3 A/B/C interview intro masters, hooks bank, defense cards, and custom intros."""
+    resolved_base = os.path.realpath(os.path.expanduser(interview_base_dir)) if interview_base_dir else ""
+    dir_exists = bool(resolved_base and os.path.isdir(resolved_base))
+    resolved_resumes = os.path.realpath(os.path.expanduser(base_resumes_dir)) if base_resumes_dir else ""
+    resumes_exists = bool(resolved_resumes and os.path.isdir(resolved_resumes))
+
+    resume_mtimes = {}
+    if resumes_exists:
+        m_path = _resolve_safe_base_file(resolved_resumes, "manifest.json")
+        if m_path and os.path.isfile(m_path):
+            try:
+                m_data = _read_json_safe(m_path)
+                masters_meta = m_data.get("masters") if isinstance(m_data, dict) else {}
+                if isinstance(masters_meta, dict):
+                    for tid, meta in masters_meta.items():
+                        if not isinstance(meta, dict):
+                            continue
+                        pcode = str(meta.get("persona") or TEMPLATE_TO_PERSONA.get(tid, "")).strip().upper()
+                        r_json = str(meta.get("json_path") or "").strip()
+                        r_path = _resolve_safe_base_file(resolved_resumes, r_json) if r_json else None
+                        if pcode and r_path and os.path.isfile(r_path):
+                            resume_mtimes[pcode] = os.path.getmtime(r_path)
+            except (OSError, ValueError):
+                resume_mtimes = {}
+
+    custom_map = _load_custom_intros_map(resolved_base) if dir_exists else {}
+    personas_by_id = {}
+    personas_list = []
+
+    for pid in INTERVIEW_PERSONA_IDS:
+        p_path = _resolve_safe_base_file(resolved_base, f"{pid}_intro.json") if dir_exists else None
+        exists = bool(p_path and os.path.isfile(p_path))
+        payload = {}
+        p_mtime = None
+        updated_at = ""
+        if exists:
+            try:
+                p_mtime = os.path.getmtime(p_path)
+                updated_at = _format_mtime(p_mtime)
+                loaded = _read_json_safe(p_path)
+                if isinstance(loaded, dict):
+                    payload = loaded
+            except (OSError, ValueError):
+                payload = {}
+                exists = False
+
+        r_mtime = resume_mtimes.get(pid)
+        stale = bool(exists and r_mtime is not None and p_mtime is not None and (r_mtime - p_mtime) > 600)
+        versions = payload.get("versions") if isinstance(payload.get("versions"), dict) else {}
+        custom_by_dur = {}
+        for dkey in INTERVIEW_DURATION_KEYS:
+            c_entry = custom_map.get(f"{pid}_{dkey}") or {}
+            custom_by_dur[dkey] = {
+                "text": str(c_entry.get("text") or "").strip(),
+                "updated_at": str(c_entry.get("updated_at") or "").strip(),
+                "outline": list(c_entry.get("outline") or []),
+                "outline_updated_at": str(c_entry.get("outline_updated_at") or "").strip(),
+            }
+
+        rec = {
+            "persona": pid,
+            "template_id": str(payload.get("template_id") or "").strip(),
+            "label": str(payload.get("label") or PERSONA_LABELS.get(pid, pid)).strip(),
+            "positioning": str(payload.get("positioning") or "").strip(),
+            "hook_ids": list(payload.get("hook_ids") or []),
+            "versions": versions,
+            "round_tips": payload.get("round_tips") if isinstance(payload.get("round_tips"), dict) else {},
+            "tune_slots": payload.get("tune_slots") if isinstance(payload.get("tune_slots"), dict) else {},
+            "custom": custom_by_dur,
+            "exists": exists,
+            "updated_at": updated_at,
+            "stale": stale,
+        }
+        personas_by_id[pid] = rec
+        personas_list.append(rec)
+
+    hooks = []
+    if dir_exists:
+        h_path = _resolve_safe_base_file(resolved_base, "hooks_bank.json")
+        if h_path and os.path.isfile(h_path):
+            try:
+                h_data = _read_json_safe(h_path)
+                if isinstance(h_data, dict) and isinstance(h_data.get("hooks"), list):
+                    hooks = h_data["hooks"]
+            except (OSError, ValueError):
+                hooks = []
+
+    defense_cards = []
+    if dir_exists:
+        d_path = _resolve_safe_base_file(resolved_base, "defense_cards.json")
+        if d_path and os.path.isfile(d_path):
+            try:
+                d_data = _read_json_safe(d_path)
+                if isinstance(d_data, dict) and isinstance(d_data.get("cards"), list):
+                    defense_cards = d_data["cards"]
+            except (OSError, ValueError):
+                defense_cards = []
+
+    return {
+        "ok": True,
+        "base_dir_exists": dir_exists,
+        "speech_chars_per_min": 230,
+        "personas": personas_list,
+        "by_persona": personas_by_id,
+        "hooks": hooks,
+        "defense_cards": defense_cards,
+    }
+
+
+def save_custom_intro(
+    interview_base_dir,
+    payload,
+    *,
+    base_resumes_dir=DEFAULT_BASE_RESUMES_DIR,
+):
+    """Validate and atomically save or clear a custom interview intro script in custom_intros.json."""
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    persona = str(payload.get("persona") or "").strip().upper()
+    if persona not in INTERVIEW_PERSONA_IDS:
+        raise ValueError(f"无效的画像编号，仅支持 {' / '.join(INTERVIEW_PERSONA_IDS)}")
+    duration = str(payload.get("duration") or "").strip().lower()
+    if duration not in INTERVIEW_DURATION_KEYS:
+        raise ValueError(f"无效的时长档位，仅支持 {' / '.join(INTERVIEW_DURATION_KEYS)}")
+    field = str(payload.get("field") or "script").strip().lower()
+    if field not in ("script", "outline"):
+        raise ValueError("无效的字段类型，仅支持 script / outline")
+    raw_text = payload.get("text")
+    if raw_text is None:
+        raw_text = ""
+    if not isinstance(raw_text, str):
+        raise ValueError("自定义自我介绍必须是字符串")
+    text = raw_text.strip()
+    if len(text) > MAX_CUSTOM_INTRO_LENGTH:
+        raise ValueError(f"自定义自我介绍不能超过 {MAX_CUSTOM_INTRO_LENGTH} 字")
+
+    resolved_base = os.path.realpath(os.path.expanduser(interview_base_dir)) if interview_base_dir else ""
+    if not resolved_base or not os.path.isdir(resolved_base):
+        raise FileNotFoundError(f"面试母版目录不存在: {resolved_base}")
+    custom_path = _resolve_safe_base_file(resolved_base, CUSTOM_INTROS_FILENAME)
+    if not custom_path:
+        raise ValueError("非法的自定义自我介绍文件名")
+
+    ckey = f"{persona}_{duration}"
+    updated_at = ""
+    with _CUSTOM_INTROS_LOCK:
+        store = _load_custom_intros_map(resolved_base)
+        cur = dict(store.get(ckey) or {"text": "", "updated_at": "", "outline": [], "outline_updated_at": ""})
+        if field == "outline":
+            outline_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            if outline_lines:
+                updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                cur["outline"] = outline_lines
+                cur["outline_updated_at"] = updated_at
+            else:
+                cur["outline"] = []
+                cur["outline_updated_at"] = ""
+        else:
+            if text:
+                updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                cur["text"] = text
+                cur["updated_at"] = updated_at
+            else:
+                cur["text"] = ""
+                cur["updated_at"] = ""
+        if cur["text"] or cur["outline"]:
+            store[ckey] = cur
+        else:
+            store.pop(ckey, None)
+        out_payload = {"items": store}
+        fd, tmp_path = tempfile.mkstemp(prefix=".custom_intros_", suffix=".tmp", dir=resolved_base)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(out_payload, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            os.replace(tmp_path, custom_path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    return {
+        "ok": True,
+        "persona": persona,
+        "duration": duration,
+        "text": text,
+        "updated_at": updated_at,
+        "interview_masters": read_interview_masters(resolved_base, base_resumes_dir=base_resumes_dir),
     }
 
