@@ -39,9 +39,9 @@ except ImportError:  # pragma: no cover
 
 DEFAULT_CDP_PORT = 9222
 DEFAULT_VIEWER_ORIGIN = "http://127.0.0.1:8765"
-DEFAULT_MAX_COUNT = 15
-DEFAULT_MIN_DELAY = 10.0
-DEFAULT_MAX_DELAY = 20.0
+DEFAULT_MAX_COUNT = 50
+DEFAULT_MIN_DELAY = 5.0
+DEFAULT_MAX_DELAY = 10.0
 DEFAULT_GREET_LOGS_DIR = os.path.expanduser("~/.boss-zhipin-scraper/greet_logs")
 
 JOB_DETAIL_URL_RE = re.compile(
@@ -1708,9 +1708,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cdp-port", type=int, default=DEFAULT_CDP_PORT, help="Edge/Chrome CDP 调试端口（默认 9222）")
     parser.add_argument("--viewer-origin", default=DEFAULT_VIEWER_ORIGIN, help="本地评分引擎地址（默认 http://127.0.0.1:8765）")
     parser.add_argument("--dry-run", action="store_true", help="仅扫描并输出预览清单，不执行任何点击或发送")
-    parser.add_argument("--max-count", type=int, default=DEFAULT_MAX_COUNT, help="单次最多发送岗位数（默认 15）")
-    parser.add_argument("--min-delay", type=float, default=DEFAULT_MIN_DELAY, help="岗位间最小冷却秒数（默认 10）")
-    parser.add_argument("--max-delay", type=float, default=DEFAULT_MAX_DELAY, help="岗位间最大冷却秒数（默认 20）")
+    parser.add_argument("--max-count", type=int, default=DEFAULT_MAX_COUNT, help="单次最多发送岗位数（默认 50）")
+    parser.add_argument("--min-delay", type=float, default=DEFAULT_MIN_DELAY, help="岗位间最小冷却秒数（默认 5）")
+    parser.add_argument("--max-delay", type=float, default=DEFAULT_MAX_DELAY, help="岗位间最大冷却秒数（默认 10）")
     parser.add_argument("--keep-tabs", action="store_true", help="发送成功后保留标签页不自动关闭")
     parser.add_argument("--no-sync-local", action="store_true", help="发送后不同步写入本地岗位库")
     parser.add_argument("--yes", action="store_true", help="跳过终端 y/N 二次确认直接启动")

@@ -335,6 +335,8 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
                     jid = str(local_status["job_id"]).strip()
                     out_rec = out_cat["by_job_id"].get(jid) or out_cat["by_prefix8"].get(jid[:8].lower())
                     if out_rec:
+                        local_status["has_tailored_resume"] = True
+                        local_status["output_count"] = int(out_rec.get("count") or 1)
                         local_status["has_interview_prep"] = bool(out_rec.get("has_interview_prep"))
                         local_status["latest_output_dir"] = out_rec.get("latest_dir_name", "")
                 result["local_status"] = local_status

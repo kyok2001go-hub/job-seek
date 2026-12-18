@@ -1,9 +1,9 @@
 ---
 name: tailor-resume
-description: "阶段二~四日常简历定制主工作区 Skill（V3.2）：按 job_id 或标星岗位离线拉取与清洗 BOSS JD，联动两阶段市场画像诊断（A·企业AI平台与提效 / B·行业垂直AI与SaaS / C·C端AI与AIGC增长 + 横切模块），执行条款剥离 Hard Fail 预检、自然决策流总评卡、五层画像、Core Anchor(3-5词)+Natural Echo 三桶映射、focus_highlights.md 集中优先级总表选材（[A-1]..[G-n]）+ 标准底稿骨架优先 + L1.5 对应内容概述优先于 L2/L3 回源、可选 header_tagline 动态顶部定位语定制、柔性参考简历表达方法隐式润色、近两段工作（电巢/小鹅通）各 ≥4 条硬保底、3 页弹性版面（--max-pages 3）与双轨审计 10.5pt Word/PDF ATS 闭环。触发词：定制简历 <job_id>、定制标星岗位简历。"
+description: "阶段二~四日常简历定制主工作区 Skill（V3.3.3）：按 job_id 或标星岗位离线拉取与清洗 BOSS JD 并导出 gap_brief.json，联动两阶段市场画像诊断（A·企业AI平台与提效 / B·行业垂直AI与SaaS / C·C端AI与AIGC增长 + 横切模块），执行条款剥离 Hard Fail 预检、自然决策流总评卡、两阶段单岗画像（定量底座与母版 Top 3 Delta + 五层 JD 原文证据与卡片 ID 直连对照表）、Core Anchor(3-5词)+Natural Echo 三桶映射、focus_highlights.md 集中优先级总表选材（[A-1]..[G-n]）+ 标准底稿骨架优先 + L1.5 对应内容概述优先于 L2/L3 回源、可选 header_tagline 动态顶部定位语定制、5家公司一句话职责概述、反寡行与单图长图导出、近两段工作（电巢/小鹅通）各 ≥4 条硬保底、3 页弹性版面（--max-pages 3）与双轨审计 10.5pt Word/PDF ATS 闭环。触发词：定制简历 <job_id>、定制标星岗位简历。"
 ---
 
-# 日常个性化简历定制 SOP（tailor-resume V3.2）
+# 日常个性化简历定制 SOP（tailor-resume V3.3.3）
 
 > **V3.2 两阶段画像分级路由提示**：系统先对目标 JD 执行 `A·企业AI平台与提效(M1) / B·行业垂直AI与SaaS(M2) / C·C端AI与AIGC增长(M3)` 画像判定与 `F1–F4` 契合度评分。单一画像高匹配直投岗（`DIRECT_SEND` → `仅生成招呼语 <job_id>`）或中高匹配/混合画像微调岗（`PATCH_REUSE` → `微调简历 <job_id>`）请优先移交 `patch-resume` Skill 处理以节省 ~70%–90% Token；本 Skill 面向 **核心梦岗 (`priority=1`) 或需跨界深度重构 (`FULL_TAILOR`)** 的全量精细定制（`定制简历 <job_id>`）。
 
@@ -26,9 +26,10 @@ description: "阶段二~四日常简历定制主工作区 Skill（V3.2）：按 
 
 ### Step 1：拉取离线 JD 与人工备注 + 检查事实总库
 1. 创建或确定归档目录：`resume_studio/04_outputs/<YYYYMMDD>_<公司>_<岗位>_<job_id前8位>/`。
-2. 调用脚本写入 `jd_snapshot.json`：
+2. 调用脚本写入 `jd_snapshot.json` 并生成定量底座 `gap_brief.json`：
    ```powershell
    .\resume_studio\.venv\Scripts\python.exe .\resume_studio\scripts\fetch_job.py <job_id> --out "<输出目录>\jd_snapshot.json"
+   .\resume_studio\.venv\Scripts\python.exe .\resume_studio\scripts\score_resume_match.py --gap-brief <job_id> --focus-highlights ".\resume_studio\02_career_base\focus_highlights.md" --out "<输出目录>"
    ```
    （若用户触发「定制标星岗位简历」，先执行 `fetch_job.py --starred --status 待投递` 列出候选列表再逐一处理。）
 3. 读取 `resume_studio/02_career_base/work_facts.md`、`guardrails.md`、`focus_highlights.md`（优先读取文末 `## 最终全局优先级` 总表 + `[A-1]..[G-n]` 卡片与 `标准底稿`/`对应内容概述`，同时兼容旧版 `[P0-x]`）、`reusable_angles.md`（切角复用库，若存在）、`resume_studio/03_prompts/tailor_prompt.md` 与 `resume_studio/03_prompts/简历表达方法.md`（柔性表达参考）。
@@ -40,7 +41,7 @@ description: "阶段二~四日常简历定制主工作区 Skill（V3.2）：按 
 2. 执行 **条款剥离与 Hard Fail 硬性门槛预检**（剥离公司简介/文化段、对关键词后 6 字“优先/加分/更佳”做软化词豁免、交叉复核结构化标签与正文隐性硬要求冲突）：
    - **门禁 #2（条件弹出）**：若命中 **≥2 项硬门槛（评定为 C 级）**，暂停生成并向用户展示具体卡点，询问「跳过该岗位」或「仍继续生成」；
    - 若为 A 级或 B 级（0 项或 1 项硬门槛未达标），**不暂停，自动放行**。
-3. 完成 **精简决策流匹配总评卡（优势/不足/核心投递策略/综合评级）**、**AI PM 五层岗位画像（含 `⚪ 信息不足` 与缩写消歧）** 与 **三桶关键词四列映射表（`domain / tech / bonus`，区分 `✅ Core Anchor [3-5词] / 💬 Natural Echo / ⛔ Forbidden`）**，输出 `<输出目录>\match_analysis.md` 第 1–3 节。
+3. 完成 **精简决策流匹配总评卡（优势/不足/核心投递策略/综合评级）**、**两阶段单岗画像（2.1 消费 `gap_brief.json` 的定量底座与相对基准母版 Top 3 Delta 增益；2.2 五层高区分度实战对照表，强制摘录 JD 原文证据并直连 `focus_highlights.md` 卡片 ID，含 `⚪ 信息不足` 与缩写消歧）** 与 **2.3 三桶关键词四列映射表（`domain / tech / bonus`，区分 `✅ Core Anchor [3-5词] / 💬 Natural Echo / ⛔ Forbidden`）**，输出 `<输出目录>\match_analysis.md` 第 1–3 节。
 
 ### Step 2.5：L1.5 概述补位与按需回源深挖（Drill-Down，V2.9.1 升级）
 1. **L1.5 优先于 L2/L3**：微调选中卡片时若需补充 1 小句上下文或替换切角，**优先查阅本卡的 `对应内容概述`（L1.5 轻量语境层）**；仅当 `标准底稿`、`对应内容概述` 与 `work_facts.md` 仍不足以写透最核心 1–2 个高权重能力点时，才触发深挖回源；其余次要经历直接复用 `标准底稿` 或 `work_facts.md` 即可。

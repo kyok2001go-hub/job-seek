@@ -3467,5 +3467,56 @@ class PersonaTwoStageMatcherV32Tests(unittest.TestCase):
         self.assertNotIn("innerHTML", html)
 
 
+class V332MatcherCalibrationTests(unittest.TestCase):
+    def test_v332_synonyms_and_plg_and_soft_hw_exemptions(self):
+        from viewer import matcher
+
+        # 1. Synonyms: 统筹 7 人 -> 项目管理, 消融实验 -> Badcase分析, 业务数据 -> 数据分析, 电巢学堂 -> C端产品
+        terms = set(matcher._extract_legal_terms("担任电巢学堂产品负责人，统筹 7 人团队，穿透业务数据并做消融实验。"))
+        self.assertIn("项目管理", terms)
+        self.assertIn("Badcase分析", terms)
+        self.assertIn("数据分析", terms)
+        self.assertIn("C端产品", terms)
+
+        # 2. PLG product growth role exempt from ROLE_MISMATCH, pure architect still blocked
+        plg_res = matcher.evaluate_adhoc_jd(
+            {
+                "title": "腾讯乐享AI知识库产品用户增长运营",
+                "company": "示例互联网",
+                "jd": "负责AI知识库SaaS用户增长，熟悉PLG模型，通过数据看板监控核心转化指标并拉新。",
+            }
+        )
+        self.assertFalse(any("非目标职能" in hf for hf in plg_res["match"]["hard_fails"]))
+        self.assertNotEqual(plg_res["match"]["best_template"], "NONE")
+
+        arch_res = matcher.evaluate_adhoc_jd(
+            {
+                "title": "AI系统架构师",
+                "company": "示例科技",
+                "jd": "负责分布式系统架构设计与高并发治理。",
+            }
+        )
+        self.assertTrue(any("非目标职能" in hf for hf in arch_res["match"]["hard_fails"]))
+
+        # 3. Software/AI-app direction with "智能硬件" mention exempt; pure hardware PM still flagged
+        soft_hw_res = matcher.evaluate_adhoc_jd(
+            {
+                "title": "NAS软件产品经理（智能硬件与AI应用方向）",
+                "company": "示例存储",
+                "jd": "负责NAS软件端AI相册与个人知识库应用体验设计，协同智能硬件团队落地。",
+            }
+        )
+        self.assertFalse(any("端侧/智能硬件量产" in hf for hf in soft_hw_res["match"]["hard_fails"]))
+
+        pure_hw_res = matcher.evaluate_adhoc_jd(
+            {
+                "title": "教育硬件产品经理(AI教学笔PDT-leader)",
+                "company": "示例硬件",
+                "jd": "负责智能硬件产品定义、供应链与量产交付。",
+            }
+        )
+        self.assertTrue(any("端侧/智能硬件量产" in hf for hf in pure_hw_res["match"]["hard_fails"]))
+
+
 if __name__ == "__main__":
     unittest.main()

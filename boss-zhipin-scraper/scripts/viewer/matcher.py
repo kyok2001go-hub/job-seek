@@ -506,7 +506,7 @@ _LEGAL_VOCAB = (
     ("知识库", ("知识库", "垂直知识库"), ()),
     ("知识图谱", ("知识图谱",), ()),
     ("评测体系", ("评测", "模型评测", "效果评估", "评测集", "测评体系", "离线评测"), ("Eval",)),
-    ("Badcase分析", ("坏例", "badcase归因"), ("Badcase",)),
+    ("Badcase分析", ("坏例", "badcase归因", "消融实验", "消融验证", "否决 7+", "否决7+", "考后讲题分析", "防幻觉审校"), ("Badcase",)),
     ("消融验证", ("消融", "消融实验", "对比实验"), ()),
     ("多模态", ("多模态",), ()),
     ("AIGC", ("图像生成", "文生图", "视频摘要", "内容生成", "智能总结", "字幕总结", "ai帮写", "ai 帮写", "内容创作"), ("AIGC",)),
@@ -515,7 +515,7 @@ _LEGAL_VOCAB = (
     ("AI Coding", ("全栈", "原型验证", "开源项目"), ("AI Coding", "AICoding", "Vibe Coding", "VibeCoding", "AI Native")),
     ("SaaS", ("多端saas", "企业服务", "企服"), ("SaaS",)),
     ("B端架构", ("b端", "系统架构", "架构解耦"), ("B2B",)),
-    ("C端产品", ("c端", "消费级", "c端体验"), ("ToC",)),
+    ("C端产品", ("c端", "消费级", "c端体验", "电巢学堂", "散户学员", "tob/toc"), ("ToC",)),
     ("中台", ("中台", "中后台", "工作台"), ()),
     ("多租户权限", ("多租户", "权限隔离", "权限管理", "数据隔离", "租户隔离", "rbac"), ()),
     ("商业化", ("商业化", "分层定价", "付费转化", "会员定价", "会员体系"), ()),
@@ -524,8 +524,8 @@ _LEGAL_VOCAB = (
     ("DAU增长", ("用户增长", "留存", "活跃度", "裂变", "用户分层"), ("DAU",)),
     ("0-1落地", ("从0到1", "0到1", "从零到一"), ("0-1",)),
     ("在线教育", ("在线教育", "教研", "训练营", "学习路径", "题库", "实训"), ()),
-    ("数据分析", ("数据分析", "指标体系", "数据看板", "归因分析", "漏斗分析", "埋点", "指标搭建"), ()),
-    ("项目管理", ("项目管理", "版本治理", "敏捷", "跨团队协作", "排期"), ("PMO",)),
+    ("数据分析", ("数据分析", "指标体系", "数据看板", "归因分析", "漏斗分析", "埋点", "指标搭建", "业务数据", "数据归因", "大盘数据", "考试数据分析"), ()),
+    ("项目管理", ("项目管理", "版本治理", "敏捷", "跨团队协作", "排期", "统筹 7 人", "统筹7人", "研发交付治理", "敏捷交付", "迭代交付"), ("PMO",)),
     ("团队带教", ("带教", "初级产品", "团队管理"), ()),
     ("灰度发布", ("灰度", "灰度发布", "小迭代"), ()),
     ("批量提效", ("批量", "效率提升", "后台提效"), ()),
@@ -798,6 +798,12 @@ def detect_hard_fails(
                 if term in all_core_low:
                     present_hf_pairs.append((term, code))
 
+    title_head = (sections.get("title_and_tags") or "").splitlines()[0] if sections.get("title_and_tags") else ""
+    soft_hw_app_exempt = bool(
+        re.search(r"软件产品|AI\s*应用|SaaS|平台", title_head, re.I)
+        and not re.search(r"硬件产品|PDT|嵌入式|固件|芯片|结构|供应链|端侧量产|硬件方向", title_head, re.I)
+    )
+
     for z_ord, zone_name, z_text, soft_rx in zones:
         if not z_text:
             continue
@@ -805,6 +811,8 @@ def detect_hard_fails(
         zone_has_soft = bool(soft_rx.search(z_text))
         for term, code in present_hf_pairs:
             if code in hard_fails_by_code:
+                continue
+            if code == "HARDWARE_EMBEDDED" and soft_hw_app_exempt and term in ("智能硬件", "软硬件结合", "软硬件融合"):
                 continue
             idx = z_lower.find(term)
             while idx != -1:
@@ -2134,6 +2142,16 @@ def evaluate_job_match(
     role_mismatch = bool(
         title_raw and _NON_PM_ROLE_RE.search(title_raw) and not _PM_ROLE_ALLOW_RE.search(title_raw)
     )
+    # V3.3.2: 豁免「产品+增长/运营(PLG)」复合岗（如 AI 知识库产品用户增长运营）
+    if role_mismatch and re.search(r"产品", title_raw) and re.search(r"增长|运营", title_raw):
+        if not re.search(r"架构师|算法|开发|研发|测试|销售|客服|售前|实施|设计师", title_raw):
+            plg_hits = sum(
+                1
+                for pat in (r"AI|大模型|知识库", r"SaaS|PLG|效率工具", r"增长|拉新|转化|数据看板|DAU")
+                if re.search(pat, priority_text, re.I)
+            )
+            if plg_hits >= 2:
+                role_mismatch = False
     if role_mismatch:
         hard_fails = list(hard_fails) + [
             {

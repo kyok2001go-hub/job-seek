@@ -81,11 +81,13 @@
     hardFailBox: document.getElementById("hardFailBox"),
     matchMetaLines: document.getElementById("matchMetaLines"),
     saveBar: document.getElementById("saveBar"),
+    saveStatusRow: document.getElementById("saveStatusRow"),
     saveJobBtn: document.getElementById("saveJobBtn"),
-    autoStarCheck: document.getElementById("autoStarCheck"),
+    toggleStarBtn: document.getElementById("toggleStarBtn"),
     savedStatusBadge: document.getElementById("savedStatusBadge"),
     bossChatBadge: document.getElementById("bossChatBadge"),
     markGreetedBtn: document.getElementById("markGreetedBtn"),
+    openTailoredDirBtn: document.getElementById("openTailoredDirBtn"),
     savedCmdRow: document.getElementById("savedCmdRow"),
     savedJobIdTag: document.getElementById("savedJobIdTag"),
     copyPatchCmdBtn: document.getElementById("copyPatchCmdBtn"),
@@ -126,18 +128,6 @@
   let batchGreetStopping = false;
   let batchGreetPanelExpanded = false;
   let batchGreetHasPanelContent = false;
-
-  // Restore auto-star preference
-  if (chrome.storage && chrome.storage.local && el.autoStarCheck) {
-    chrome.storage.local.get("autoStarOnSave", (stored) => {
-      if (typeof stored.autoStarOnSave === "boolean") {
-        el.autoStarCheck.checked = stored.autoStarOnSave;
-      }
-    });
-    el.autoStarCheck.addEventListener("change", () => {
-      chrome.storage.local.set({ autoStarOnSave: Boolean(el.autoStarCheck.checked) }).catch(() => {});
-    });
-  }
 
   function resolveOwnWindowId() {
     return new Promise((resolve) => {
@@ -766,8 +756,22 @@
     // Row 2 under company: work_address on its own line
     const workAddr = String((currentPayload && currentPayload.work_address) || savedMeta.work_address || "").trim();
     if (workAddr) {
-      el.workAddressRow.style.display = "block";
-      el.workAddressRow.textContent = `📍 ${workAddr}`;
+      el.workAddressRow.style.display = "flex";
+      el.workAddressRow.textContent = "";
+      const addrSpan = document.createElement("span");
+      addrSpan.className = "sp-work-addr-text";
+      addrSpan.textContent = `📍 ${workAddr}`;
+      const mapBtn = document.createElement("button");
+      mapBtn.type = "button";
+      mapBtn.className = "sp-work-addr-map-btn";
+      mapBtn.textContent = "地图";
+      mapBtn.title = `在百度地图中搜索：${workAddr}`;
+      mapBtn.addEventListener("click", () => {
+        const encodedAddr = encodeURIComponent(workAddr);
+        const mapUrl = `https://map.baidu.com/search/${encodedAddr}/?querytype=s&da_src=shareurl&wd=${encodedAddr}&from=webmap`;
+        openBatchGreetJobUrl(mapUrl);
+      });
+      el.workAddressRow.append(addrSpan, mapBtn);
     } else {
       el.workAddressRow.style.display = "none";
       el.workAddressRow.textContent = "";
@@ -1611,6 +1615,29 @@
       el.savedStatusBadge.textContent = "";
     }
 
+    const isStarred = Boolean(ls.annotation && ls.annotation.starred);
+    if (el.toggleStarBtn) {
+      el.toggleStarBtn.textContent = isStarred ? "★ 已标星" : "☆ 标星";
+      el.toggleStarBtn.className = `sp-btn sp-btn-sm sp-star-btn${isStarred ? " is-starred" : ""}`;
+      el.toggleStarBtn.title = isStarred
+        ? "本地已标星（点击取消标星）"
+        : (inAny ? "点击标星该岗位" : "点击标星并自动导入本地池");
+    }
+
+    if (el.openTailoredDirBtn) {
+      const hasTailored = Boolean(ls.has_tailored_resume || ls.latest_output_dir);
+      if (hasTailored && (jobId || ls.latest_output_dir)) {
+        const cnt = Number(ls.output_count || 1);
+        el.openTailoredDirBtn.style.display = "inline-flex";
+        el.openTailoredDirBtn.textContent = cnt > 1 ? `📄 已定制简历(${cnt})` : "📄 已定制简历";
+        el.openTailoredDirBtn.title = ls.latest_output_dir
+          ? `点击打开定制简历文件夹：${ls.latest_output_dir}`
+          : "点击打开该岗位的定制简历文件夹";
+      } else {
+        el.openTailoredDirBtn.style.display = "none";
+      }
+    }
+
     if (inAny && jobId) {
       el.savedCmdRow.style.display = "flex";
       el.savedJobIdTag.textContent = `ID: ${jobId}`;
@@ -1619,11 +1646,14 @@
       el.savedJobIdTag.textContent = "";
     }
 
-    // BOSS contacted badge & one-click "已打招呼待回复" button
+    // BOSS contacted badge & status row visibility
     const bossContacted = Boolean(currentPayload && currentPayload.boss_chat_status === "contacted");
     const annStatus = String((ls.annotation && ls.annotation.status) || "").trim();
     if (el.bossChatBadge) {
-      el.bossChatBadge.style.display = bossContacted ? "inline-block" : "none";
+      el.bossChatBadge.style.display = bossContacted ? "inline-flex" : "none";
+    }
+    if (el.saveStatusRow) {
+      el.saveStatusRow.style.display = (inAny || bossContacted) ? "flex" : "none";
     }
     if (el.markGreetedBtn) {
       if (annStatus === "已打招呼待回复") {
@@ -1647,11 +1677,19 @@
       showToast("当前暂无可保存的岗位 JD");
       return;
     }
-    const isMarkGreeted = Boolean(extraOverrides && extraOverrides.status === "已打招呼待回复");
+    const overrides = extraOverrides || {};
+    const isMarkGreeted = overrides.status === "已打招呼待回复";
+    const isToggleStar = typeof overrides.starred === "boolean";
+    const targetStar = Boolean(overrides.starred);
+    const wasInAny = Boolean(currentResult && currentResult.local_status && currentResult.local_status.in_any_local_batch);
+
     savingJob = true;
     el.saveJobBtn.disabled = true;
+    if (el.toggleStarBtn) el.toggleStarBtn.disabled = true;
     if (el.markGreetedBtn) el.markGreetedBtn.disabled = true;
-    if (isMarkGreeted && el.markGreetedBtn) {
+    if (isToggleStar && el.toggleStarBtn) {
+      el.toggleStarBtn.textContent = targetStar ? "标星中..." : "取消中...";
+    } else if (isMarkGreeted && el.markGreetedBtn) {
       el.markGreetedBtn.textContent = "记账中...";
     } else {
       el.saveJobBtn.textContent = "保存中...";
@@ -1659,12 +1697,12 @@
 
     const savePayload = {
       ...currentPayload,
-      auto_star: Boolean(el.autoStarCheck && el.autoStarCheck.checked),
-      ...(extraOverrides || {}),
+      ...overrides,
     };
     chrome.runtime.sendMessage({ type: "SAVE_EXTENSION_JOB", payload: savePayload }, (resp) => {
       savingJob = false;
       el.saveJobBtn.disabled = false;
+      if (el.toggleStarBtn) el.toggleStarBtn.disabled = false;
       if (el.markGreetedBtn) el.markGreetedBtn.disabled = false;
       if (resp && resp.ok && resp.data) {
         const d = resp.data;
@@ -1680,7 +1718,13 @@
           };
         }
         renderSaveBar();
-        if (isMarkGreeted) {
+        if (isToggleStar) {
+          if (targetStar) {
+            showToast(wasInAny ? "★ 已标星该岗位" : `★ 已标星并导入本地池（累计 ${d.total_saved} 条）`);
+          } else {
+            showToast("☆ 已取消标星");
+          }
+        } else if (isMarkGreeted) {
           showToast(`已记账为「已打招呼待回复」（本地池 ${d.total_saved} 条）`);
         } else {
           const verb = d.action === "updated" ? "已更新本地池" : "已保存到本地池";
@@ -1688,9 +1732,15 @@
         }
       } else {
         renderSaveBar();
-        showToast((resp && resp.error) || "保存到本地池失败");
+        showToast((resp && resp.error) || (isToggleStar ? "更新标星状态失败" : "保存到本地池失败"));
       }
     });
+  }
+
+  function handleToggleStar() {
+    const ls = (currentResult && currentResult.local_status) || {};
+    const curStarred = Boolean(ls.annotation && ls.annotation.starred);
+    handleSaveCurrentJob({ starred: !curStarred });
   }
 
   function applyTabEntry(entry) {
@@ -2160,8 +2210,23 @@
   });
   el.manualSubmitBtn.addEventListener("click", submitManualScore);
   el.saveJobBtn.addEventListener("click", () => handleSaveCurrentJob());
+  if (el.toggleStarBtn) {
+    el.toggleStarBtn.addEventListener("click", handleToggleStar);
+  }
   if (el.markGreetedBtn) {
     el.markGreetedBtn.addEventListener("click", () => handleSaveCurrentJob({ status: "已打招呼待回复" }));
+  }
+  if (el.openTailoredDirBtn) {
+    el.openTailoredDirBtn.addEventListener("click", () => {
+      const ls = (currentResult && currentResult.local_status) || {};
+      const jid = String(ls.job_id || "").trim();
+      const dirName = String(ls.latest_output_dir || "").trim();
+      if (!jid && !dirName) return;
+      chrome.runtime.sendMessage({ type: "OPEN_OUTPUT_FOLDER", jobId: jid, dirName }, (resp) => {
+        if (resp && resp.ok) showToast(`已打开定制简历文件夹${dirName ? `（${dirName}）` : ""}`);
+        else showToast((resp && resp.error) || "打开定制简历文件夹失败");
+      });
+    });
   }
   el.copyPatchCmdBtn.addEventListener("click", () => {
     const ls = (currentResult && currentResult.local_status) || {};

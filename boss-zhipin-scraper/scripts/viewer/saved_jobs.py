@@ -364,10 +364,13 @@ def save_extension_job(result_dir: str, payload: dict[str, Any]) -> dict[str, An
         next_details.insert(0, merged_detail)
         _write_json_atomic(details_path, next_details)
 
-    # 3. Optional annotation update (auto_star / status) without clobbering existing note/priority
+    # 3. Optional annotation update (starred / auto_star / status) without clobbering existing note/priority
     ann_patch: dict[str, Any] = {"key": job_id}
     should_update_ann = False
-    if payload.get("auto_star") is True:
+    if isinstance(payload.get("starred"), bool):
+        ann_patch["starred"] = payload["starred"]
+        should_update_ann = True
+    elif payload.get("auto_star") is True:
         ann_patch["starred"] = True
         should_update_ann = True
     req_status = _clean_str(payload.get("status"), 20)

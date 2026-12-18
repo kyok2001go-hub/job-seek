@@ -93,6 +93,18 @@ async function requestOpenMasterFolder(templateId) {
   });
 }
 
+async function requestOpenOutputFolder(jobId, dirName = "") {
+  const origin = await getServerOrigin();
+  return fetchJsonWithTimeout(`${origin}/api/open-output-folder`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({
+      job_id: String(jobId || "").trim(),
+      dir_name: String(dirName || "").trim(),
+    }),
+  });
+}
+
 async function requestSaveMasterCustomGreeting(templateId, text) {
   const origin = await getServerOrigin();
   return fetchJsonWithTimeout(`${origin}/api/master-custom-greeting`, {
@@ -396,6 +408,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     requestOpenMasterFolder(message.template)
       .then((data) => sendResponse({ ok: true, data }))
       .catch((err) => sendResponse({ ok: false, error: err.message || "打开母版文件夹失败" }));
+    return true;
+  }
+
+  if (message.type === "OPEN_OUTPUT_FOLDER") {
+    requestOpenOutputFolder(message.jobId, message.dirName)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || "打开定制简历文件夹失败" }));
     return true;
   }
 

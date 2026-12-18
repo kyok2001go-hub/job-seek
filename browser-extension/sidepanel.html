@@ -99,17 +99,15 @@
 
         <!-- V3.0.1 / V3.0.2 底部悬浮操作栏（仅简历母版匹配 Tab 展示） -->
         <div class="sp-save-bar" id="saveBar">
+          <div class="sp-save-status-row" id="saveStatusRow" style="display:none;">
+            <span class="sp-saved-badge" id="savedStatusBadge" style="display:none;"></span>
+            <span class="sp-chat-badge" id="bossChatBadge" style="display:none;">💬 BOSS 已沟通</span>
+          </div>
           <div class="sp-save-row">
             <button type="button" class="sp-btn sp-btn-sm sp-btn-primary sp-save-btn" id="saveJobBtn">💾 保存到本地池</button>
-            <label class="sp-star-check" title="保存时自动在本地库标星该岗位">
-              <input type="checkbox" id="autoStarCheck" checked />
-              <span>同时标星</span>
-            </label>
-            <span class="sp-saved-badge" id="savedStatusBadge" style="display:none;"></span>
-          </div>
-          <div class="sp-chat-row" id="chatSyncRow">
-            <span class="sp-chat-badge" id="bossChatBadge" style="display:none;">💬 BOSS 已沟通</span>
+            <button type="button" class="sp-btn sp-btn-sm sp-star-btn" id="toggleStarBtn" title="标星该岗位（未入库时自动导入本地池）">☆ 标星</button>
             <button type="button" class="sp-btn sp-btn-sm sp-greeted-btn" id="markGreetedBtn">📩 标为已打招呼待回复</button>
+            <button type="button" class="sp-btn sp-btn-sm sp-tailored-btn" id="openTailoredDirBtn" style="display:none;">📄 已定制简历</button>
           </div>
           <div class="sp-cmd-row" id="savedCmdRow" style="display:none;">
             <span class="sp-job-id-tag" id="savedJobIdTag"></span>
